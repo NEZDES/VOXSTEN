@@ -85,7 +85,7 @@ describe('GigaAM page', () => {
 			return backend(command, ...args);
 		});
 		render(Page);
-		await fireEvent.click(await screen.findByRole("button", { name: "Настройки" }));
+		await openSettingsTab('Модели распознавания');
 		await fireEvent.click(await screen.findByRole("button", { name: /^Загрузить FP32$/ }));
 		expect(invoke).toHaveBeenCalledWith("download_model", { variant: "v3_e2e_ctc.fp32" });
 		expect(invoke).not.toHaveBeenCalledWith("select_asr_model", expect.anything());
@@ -101,7 +101,7 @@ describe('GigaAM page', () => {
 			return backend(command, ...args);
 		});
 		render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Настройки' }));
+		await openSettingsTab('Модели распознавания');
 		expect(await screen.findByText('Для повседневных русских записей.')).toHaveClass('muted-hint');
 		expect(screen.getByText('Для сравнения на той же записи.')).toHaveClass('muted-hint');
 		expect(screen.getByText('v3_e2e_ctc.int8 · 227 MB · ~450 МБ VRAM')).toBeInTheDocument();
@@ -209,6 +209,8 @@ describe('GigaAM page', () => {
 		await fireEvent.click(await screen.findByText('meeting.wav'));
 		await fireEvent.click(screen.getByText('Распознать с диаризацией', { selector: 'button' }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Продолжить' }));
+		const settings = await screen.findByRole('region', { name: 'Настройки рабочей станции' });
+		await fireEvent.click(within(settings).getByRole('button', { name: 'Модели распознавания' }));
 		expect(await screen.findByRole('button', { name: /Загрузить модель говорящих/ })).toBeTruthy();
 		expect(invoke).not.toHaveBeenCalledWith('retry_transcription', expect.anything());
 	});
@@ -331,8 +333,7 @@ describe('GigaAM page', () => {
 		const backend = invoke.getMockImplementation()!;
 		invoke.mockImplementation(async (command: string, ...args: unknown[]) => command === 'list_summary_models' ? ['other:latest', 'custom:latest'] : backend(command, ...args));
 		render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Настройки' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Суммаризация' }));
+		await openSettingsTab('Саммаризация');
 		const picker = screen.getByLabelText('Модель Ollama');
 		expect(picker.textContent).toContain('custom:latest');
 		await fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
@@ -347,16 +348,14 @@ describe('GigaAM page', () => {
 		mockBackend(); const backend = invoke.getMockImplementation()!;
 		invoke.mockImplementation(async (command: string, ...args: unknown[]) => command === 'list_summary_models' ? ['model-one', 'model-two'] : backend(command, ...args));
 		const first = render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Настройки' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Суммаризация' }));
+		await openSettingsTab('Саммаризация');
 		await fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
 		await waitFor(() => expect(screen.getByText('model-two')).toBeTruthy());
 		await fireEvent.click(screen.getByLabelText('Модель Ollama')); await fireEvent.click(screen.getByText('model-two'));
 		await fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
 		expect(JSON.parse(localStorage.getItem('gigaam-summary-settings')!).ollama).toBe('model-two');
 		first.unmount(); render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Настройки' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Суммаризация' }));
+		await openSettingsTab('Саммаризация');
 		expect(screen.getByLabelText('Модель Ollama').textContent).toContain('model-two');
 		localStorage.removeItem('gigaam-summary-settings');
 	});
@@ -365,8 +364,7 @@ describe('GigaAM page', () => {
 		mockBackend(); const backend = invoke.getMockImplementation()!;
 		invoke.mockImplementation(async (command: string, ...args: unknown[]) => command === 'list_summary_models' ? [] : backend(command, ...args));
 		render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Настройки' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Суммаризация' }));
+		await openSettingsTab('Саммаризация');
 		await fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
 		await waitFor(() => expect(invoke).toHaveBeenCalledWith('list_summary_models'));
 		expect(screen.getByLabelText('Модель Ollama').textContent).toContain('saved:latest');
@@ -374,42 +372,38 @@ describe('GigaAM page', () => {
 	it('restores API settings and cancels edits without storing a secret', async () => {
 		localStorage.setItem('gigaam-summary-settings', JSON.stringify({ source: 'api', endpoint: 'https://example.invalid/v1', model: 'saved-model', ollama: 'local-model', gguf: 'local.gguf' }));
 		mockBackend(); render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Настройки' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Суммаризация' }));
-		const endpoint = screen.getByLabelText('API URL') as HTMLInputElement;
+		await openSettingsTab('Саммаризация');
+		const endpoint = screen.getByLabelText('Адрес API') as HTMLInputElement;
 		expect(endpoint.value).toBe('https://example.invalid/v1');
 		await fireEvent.input(endpoint, { target: { value: 'https://changed.invalid/v1' } });
-		await fireEvent.input(screen.getByLabelText('API key'), { target: { value: 'example-secret-value' } });
+		await fireEvent.input(screen.getByLabelText('Ключ API'), { target: { value: 'example-secret-value' } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Отмена' }));
 		expect(localStorage.getItem('gigaam-summary-settings')).not.toContain('example-secret-value');
-		await fireEvent.click(screen.getByRole('button', { name: 'Настройки' }));
-		expect((screen.getByLabelText('API URL') as HTMLInputElement).value).toBe('https://example.invalid/v1');
+		await openSettingsTab('Саммаризация');
+		expect((screen.getByLabelText('Адрес API') as HTMLInputElement).value).toBe('https://example.invalid/v1');
 		localStorage.removeItem('gigaam-summary-settings');
 	});
 	it('saves a selected GGUF path and restores it after remount', async () => {
 		mockBackend(); open.mockResolvedValueOnce('C:\\models\\example.gguf');
 		const first = render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Настройки' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Суммаризация' }));
-		await fireEvent.click(screen.getByLabelText('Источник суммаризации')); await fireEvent.click(screen.getByText('GGUF · local'));
+		await openSettingsTab('Саммаризация');
+		await fireEvent.click(screen.getByLabelText('Источник суммаризации')); await fireEvent.click(screen.getByText('GGUF · локально'));
 		await fireEvent.click(screen.getByRole('button', { name: 'Выбрать' }));
 		await waitFor(() => expect((screen.getByLabelText('Файл модели') as HTMLInputElement).value).toBe('C:\\models\\example.gguf'));
 		await fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
 		first.unmount(); render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Настройки' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Суммаризация' }));
+		await openSettingsTab('Саммаризация');
 		expect((screen.getByLabelText('Файл модели') as HTMLInputElement).value).toBe('C:\\models\\example.gguf');
 	});
 	it('cancels GGUF selection without changing persisted model', async () => {
 		localStorage.setItem('gigaam-summary-settings', JSON.stringify({ source: 'gguf', endpoint: 'https://example.invalid/v1', model: '', ollama: 'local-model', gguf: 'C:\\models\\original.gguf' }));
 		mockBackend(); open.mockResolvedValueOnce('C:\\models\\replacement.gguf'); render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Настройки' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Суммаризация' }));
+		await openSettingsTab('Саммаризация');
 		await fireEvent.click(screen.getByRole('button', { name: 'Выбрать' }));
 		await waitFor(() => expect((screen.getByLabelText('Файл модели') as HTMLInputElement).value).toBe('C:\\models\\replacement.gguf'));
 		await fireEvent.click(screen.getByRole('button', { name: 'Отмена' }));
 		expect(JSON.parse(localStorage.getItem('gigaam-summary-settings')!).gguf).toBe('C:\\models\\original.gguf');
-		await fireEvent.click(screen.getByRole('button', { name: 'Настройки' }));
+		await openSettingsTab('Саммаризация');
 		expect((screen.getByLabelText('Файл модели') as HTMLInputElement).value).toBe('C:\\models\\original.gguf');
 	});
 	it('keeps the settings dialog open when credential storage fails', async () => {
@@ -417,12 +411,11 @@ describe('GigaAM page', () => {
 		mockBackend(); const backend = invoke.getMockImplementation()!;
 		invoke.mockImplementation(async (command: string, ...args: unknown[]) => { if (command === 'set_summary_api_key') throw new Error('store unavailable'); return backend(command, ...args); });
 		render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Настройки' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Суммаризация' }));
-		await fireEvent.input(screen.getByLabelText('API key'), { target: { value: 'test-key' } });
+		await openSettingsTab('Саммаризация');
+		await fireEvent.input(screen.getByLabelText('Ключ API'), { target: { value: 'test-key' } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
 		await waitFor(() => expect(screen.getByText('Не удалось сохранить настройки')).toBeTruthy());
-		expect(screen.getByLabelText('API key')).toBeTruthy();
+		expect(screen.getByLabelText('Ключ API')).toBeTruthy();
 		expect(localStorage.getItem('gigaam-summary-settings')).not.toContain('test-key');
 	});
 	it('saves an API model without persisting its key in browser storage', async () => {
@@ -430,11 +423,10 @@ describe('GigaAM page', () => {
 		const backend = invoke.getMockImplementation()!;
 		invoke.mockImplementation(async (command: string, ...args: unknown[]) => command === 'list_summary_api_models' ? ['demo-model'] : backend(command, ...args));
 		const first = render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Настройки' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Суммаризация' }));
-		await fireEvent.click(screen.getByLabelText('Источник суммаризации')); await fireEvent.click(screen.getByText('OpenAI-compatible API'));
-		await fireEvent.input(screen.getByLabelText('API URL'), { target: { value: 'https://example.invalid/v1' } });
-		await fireEvent.input(screen.getByLabelText('API key'), { target: { value: 'test-secret' } });
+		await openSettingsTab('Саммаризация');
+		await fireEvent.click(screen.getByLabelText('Источник суммаризации')); await fireEvent.click(screen.getByText('OpenAI-совместимый API'));
+		await fireEvent.input(screen.getByLabelText('Адрес API'), { target: { value: 'https://example.invalid/v1' } });
+		await fireEvent.input(screen.getByLabelText('Ключ API'), { target: { value: 'test-secret' } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Проверить подключение и получить модели' }));
 		await waitFor(() => expect(screen.getByText('demo-model')).toBeTruthy());
 		await fireEvent.click(screen.getByLabelText('Модель API')); await fireEvent.click(screen.getByRole('button', { name: 'demo-model', hidden: true }));
@@ -442,9 +434,8 @@ describe('GigaAM page', () => {
 		await waitFor(() => expect(invoke).toHaveBeenCalledWith('set_summary_api_key', { key: 'test-secret', endpoint: 'https://example.invalid/v1' }));
 		expect(localStorage.getItem('gigaam-summary-settings')).not.toContain('test-secret');
 		first.unmount(); render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Настройки' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Суммаризация' }));
-		expect((screen.getByLabelText('API URL') as HTMLInputElement).value).toBe('https://example.invalid/v1');
+		await openSettingsTab('Саммаризация');
+		expect((screen.getByLabelText('Адрес API') as HTMLInputElement).value).toBe('https://example.invalid/v1');
 		expect(screen.getByLabelText('Модель API').textContent).toContain('demo-model');
 	});
 	it('filters API models without changing the selected model', async () => {
@@ -453,8 +444,7 @@ describe('GigaAM page', () => {
 		const backend = invoke.getMockImplementation()!;
 		invoke.mockImplementation(async (command: string, ...args: unknown[]) => command === 'list_summary_api_models' ? ['model-a', 'model-b'] : backend(command, ...args));
 		render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Настройки' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Суммаризация' }));
+		await openSettingsTab('Саммаризация');
 		await fireEvent.click(screen.getByRole('button', { name: 'Проверить подключение и получить модели' }));
 		await waitFor(() => expect(screen.getByText('model-b')).toBeTruthy());
 		await fireEvent.input(screen.getByPlaceholderText('Поиск модели'), { target: { value: 'model-b' } });
@@ -465,8 +455,7 @@ describe('GigaAM page', () => {
 		mockBackend(); const backend = invoke.getMockImplementation()!;
 		invoke.mockImplementation(async (command: string, ...args: unknown[]) => command === 'list_summary_api_models' ? ['another-model'] : backend(command, ...args));
 		render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Настройки' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Суммаризация' }));
+		await openSettingsTab('Саммаризация');
 		await fireEvent.click(screen.getByRole('button', { name: 'Проверить подключение и получить модели' }));
 		await waitFor(() => expect(screen.getByText('another-model')).toBeTruthy());
 		expect(screen.getByLabelText('Модель API').textContent).toContain('previous-model');
@@ -477,12 +466,11 @@ describe('GigaAM page', () => {
 		let resolveModels!: (models: string[]) => void;
 		invoke.mockImplementation(async (command: string, ...args: unknown[]) => command === 'list_summary_api_models' ? new Promise<string[]>((resolve) => { resolveModels = resolve; }) : backend(command, ...args));
 		render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Настройки' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Суммаризация' }));
+		await openSettingsTab('Саммаризация');
 		await fireEvent.click(screen.getByRole('button', { name: 'Проверить подключение и получить модели' }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Отмена' }));
 		resolveModels(['late-model']);
-		await fireEvent.click(screen.getByRole('button', { name: 'Настройки' }));
+		await openSettingsTab('Саммаризация');
 		expect(screen.queryByText('late-model')).toBeNull();
 		expect(screen.getByLabelText('Модель API').textContent).toContain('saved-model');
 	});
@@ -590,7 +578,8 @@ describe('GigaAM page', () => {
 		expect(screen.queryByRole('dialog', { name: 'Google Drive backups' })).toBeNull();
 		await fireEvent.click(screen.getByRole('button', { name: /К записям/ }));
 		expect(screen.queryByRole('region', { name: 'Google Drive backups' })).toBeNull();
-		expect(await screen.findByText('meeting.wav')).toBeTruthy();
+		const library = screen.getByRole('tree', { name: 'Записи и папки' });
+		expect(within(library).getByText('meeting.wav')).toBeTruthy();
 	});
 	it('combines a local recording and its exact Drive revision in one row', async () => {
 		mockBackend({ items: [historyItem] }); const backend = invoke.getMockImplementation()!;
@@ -678,6 +667,18 @@ describe('GigaAM page', () => {
 		cleanup();
 	});
 
+	// The redesign exposes settings as a region with its own rail instead of a dialog.
+	async function openSettings() {
+		await fireEvent.click(await screen.findByRole('button', { name: 'Настройки' }));
+		return screen.findByRole('region', { name: 'Настройки рабочей станции' });
+	}
+
+	async function openSettingsTab(name: string) {
+		const settings = await openSettings();
+		await fireEvent.click(within(settings).getByRole('button', { name }));
+		return settings;
+	}
+
 	it('shows the first-run model download and invokes the downloader', async () => {
 		mockBackend({ installed: false });
 		render(Page);
@@ -693,8 +694,7 @@ describe('GigaAM page', () => {
 		render(Page);
 		await screen.findByPlaceholderText('Поиск');
 
-		await fireEvent.click(screen.getByLabelText('Язык'));
-		await fireEvent.click(screen.getByRole('button', { name: '🇬🇧 English' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Сменить язык' }));
 		expect(screen.getByRole('tree', { name: 'Recordings and folders' })).toBeInTheDocument();
 		expect(screen.getByPlaceholderText('Search')).toBeInTheDocument();
 	});
@@ -752,8 +752,8 @@ describe('GigaAM page', () => {
 			return backend(command, ...args);
 		});
 		render(Page);
-		const settings = await screen.findByRole('button', { name: 'Настройки' });
-		await fireEvent.click(settings);
+		const settings = await openSettings();
+		await fireEvent.click(within(settings).getByRole('button', { name: 'Запись и поведение' }));
 		await fireEvent.click(await screen.findByRole('button', { name: 'Включить хоткей' }));
 		await waitFor(() => expect(invoke).toHaveBeenCalledWith('record_shortcut_set', { enabled: true, accelerator: 'Ctrl+Shift+R' }));
 		await screen.findByRole('button', { name: 'Выключить хоткей' });
@@ -900,9 +900,8 @@ describe('GigaAM page', () => {
 		await waitFor(() => expect(invoke).toHaveBeenCalledWith('stop_live'));
 		expect(stop).toBeDisabled();
 		// A pending native acknowledgement must not freeze unrelated UI controls.
-		await fireEvent.click(screen.getByLabelText('Язык'));
-		await fireEvent.click(screen.getByRole('button', { name: '🇬🇧 English' }));
-		expect(screen.getByLabelText('Language').textContent).toContain('🇬🇧');
+		await fireEvent.click(screen.getByRole('button', { name: 'Сменить язык' }));
+		expect(screen.getByRole('button', { name: 'Change language' }).textContent).toContain('EN');
 		resolveStop();
 	});
 
@@ -1000,8 +999,7 @@ describe('GigaAM page', () => {
 			return backend(command);
 		});
 		render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Настройки' }));
-		await fireEvent.click(await screen.findByRole('button', { name: /Параметры GPU и всех моделей/ }));
+		await openSettingsTab('Среда выполнения');
 		await fireEvent.click(await screen.findByRole('button', { name: 'Установить CUDA 13 + cuDNN 9 runtime' }));
 		await waitFor(() => expect(listen).toHaveBeenCalledWith('cuda-runtime-progress', expect.any(Function)));
 		const progressListener = listen.mock.calls.findLast(([event]) => event === 'cuda-runtime-progress')![1];
@@ -1040,8 +1038,7 @@ describe('GigaAM page', () => {
 			return backend(command);
 		});
 		render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Настройки' }));
-		await fireEvent.click(await screen.findByRole('button', { name: /Параметры GPU и всех моделей/ }));
+		await openSettingsTab('Среда выполнения');
 		expect(await screen.findByText('Sidecar установлен, но не запущен')).toBeInTheDocument();
 		expect(screen.queryByText(/CPU\/DML/)).not.toBeInTheDocument();
 		await fireEvent.click(screen.getByRole('button', { name: 'Запустить и проверить sidecar' }));
@@ -1057,28 +1054,29 @@ describe('GigaAM page', () => {
 		mockBackend();
 		render(Page);
 		const nav = await screen.findByRole('navigation', { name: 'Разделы приложения' });
-		const home = within(nav).getByRole('button', { name: 'Главная' });
+		const home = within(nav).getByRole('button', { name: 'Новая расшифровка' });
 		expect(home).toHaveAttribute('aria-current', 'page');
 		expect(within(nav).getByRole('button', { name: 'История' })).toBeInTheDocument();
 		expect(within(nav).getByRole('button', { name: 'Сравнение' })).toBeInTheDocument();
-		expect(within(nav).getByRole('button', { name: 'Настройки' })).toBeInTheDocument();
-		expect(screen.getByRole('heading', { name: 'Голос — в готовый текст.' })).toBeInTheDocument();
-		expect(screen.getByText('VØXSTEN')).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: 'Настройки' })).toBeInTheDocument();
+		expect(screen.getByRole('heading', { name: /У разговора\s+есть продолжение\./ })).toBeInTheDocument();
+		expect(screen.getAllByText('VØXSTEN').length).toBeGreaterThan(0);
 		expect(screen.getByText('Sound into substance.')).toBeInTheDocument();
 		expect(screen.queryByText(/VØXTRACE/)).toBeNull();
-		expect(screen.getByRole('group', { name: 'Источник аудио' })).toBeInTheDocument();
+		const capture = screen.getByRole('region', { name: 'Запись и импорт' });
+		expect(within(capture).getByRole('button', { name: /^Микрофон/ })).toBeInTheDocument();
+		expect(within(capture).getByRole('button', { name: /^Системный звук/ })).toBeInTheDocument();
+		expect(within(capture).getByRole('button', { name: /^Приложение/ })).toBeInTheDocument();
 	});
 
 	it('signs the product VØXSTEN by NZDS/SOFTWARE in About and keeps the upstream credit', async () => {
 		mockBackend();
 		render(Page);
-		const nav = await screen.findByRole('navigation', { name: 'Разделы приложения' });
-		await fireEvent.click(within(nav).getByRole('button', { name: 'Настройки' }));
-		expect(await screen.findByRole('dialog', { name: 'Настройки рабочей станции' })).toBeInTheDocument();
-		await fireEvent.click(screen.getByText('О программе'));
+		await openSettings();
+		await fireEvent.click(screen.getByRole('button', { name: 'Данные и о программе' }));
 		const about = screen.getByText('VØXSTEN by NZDS/SOFTWARE');
 		expect(about).toBeInTheDocument();
-		const card = within(about.closest('details')!);
+		const card = within(about.closest('section')!);
 		expect(card.getByText(/Издатель: NZDS\/SOFTWARE/)).toBeInTheDocument();
 		expect(card.getByText('Sound into substance.')).toBeInTheDocument();
 		expect(screen.getByText(/Independent fork of GigaAM Desktop, originally developed by kwexz/)).toBeInTheDocument();
@@ -1109,9 +1107,9 @@ describe('GigaAM page', () => {
 		mockBackend();
 		open.mockResolvedValue(null);
 		render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Файл' }));
+		await fireEvent.click(await screen.findByRole('button', { name: 'Открыть файл' }));
 		await waitFor(() => expect(open).toHaveBeenCalledWith(expect.objectContaining({ multiple: true, directory: false })));
-		expect(screen.getByRole('button', { name: 'Перетащить или выбрать аудиофайл' })).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: /Перетащите аудио сюда/ })).toBeInTheDocument();
 	});
 
 	it('navigates to History without losing the recordings list', async () => {
@@ -1119,7 +1117,7 @@ describe('GigaAM page', () => {
 		render(Page);
 		const nav = await screen.findByRole('navigation', { name: 'Разделы приложения' });
 		await fireEvent.click(within(nav).getByRole('button', { name: 'История' }));
-		expect(screen.queryByRole('heading', { name: 'Голос — в готовый текст.' })).toBeNull();
+		expect(screen.queryByRole('heading', { name: /У разговора\s+есть продолжение\./ })).toBeNull();
 		expect(screen.getByRole('tree', { name: 'Записи и папки' })).toBeInTheDocument();
 	});
 
@@ -1151,7 +1149,7 @@ describe('GigaAM page', () => {
 			return backend(command, ...args);
 		});
 		render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Приложение' }));
+		await fireEvent.click(await screen.findByRole('button', { name: /^Приложение/ }));
 		expect(await screen.findByRole('region', { name: 'Пульт записи' })).toBeInTheDocument();
 		expect(screen.getByText(/Системный звук не подменяет приложение/)).toBeInTheDocument();
 	});
@@ -1162,12 +1160,11 @@ describe('GigaAM page', () => {
 		try {
 			mockBackend();
 			render(Page);
-			const nav = await screen.findByRole('navigation', { name: 'Разделы приложения' });
-			await fireEvent.click(within(nav).getByRole('button', { name: 'Настройки' }));
-			expect(await screen.findByRole('dialog', { name: 'Настройки рабочей станции' })).toBeInTheDocument();
+			await openSettings();
+			expect(await screen.findByRole('region', { name: 'Настройки рабочей станции' })).toBeInTheDocument();
 			expect(fetchSpy.mock.calls.some(([url]) => String(url).includes('api.github.com'))).toBe(false);
 			expect(screen.queryByText('Есть обновление')).toBeNull();
-			await fireEvent.click(screen.getByText('О программе'));
+			await fireEvent.click(screen.getByRole('button', { name: 'Данные и о программе' }));
 			expect(screen.getByText(/Independent fork of GigaAM Desktop, originally developed by kwexz/)).toBeInTheDocument();
 		} finally {
 			vi.unstubAllGlobals();

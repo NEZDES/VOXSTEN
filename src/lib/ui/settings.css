@@ -1,0 +1,59 @@
+/* Settings workspace presentation — imported from +page.svelte after shell.css.
+   Consumes the shared semantic tokens (--bg --surface --surface-2 --surface-3
+   --border --text --muted --accent --accent-hover --accent-bright --accent-soft
+   --serif --sans --mono) declared in +page.svelte / workstation.css.
+   Layout: a full-workspace region beside the app rail, never a modal overlay. */
+.settings-region {
+	position: fixed;
+	top: 54px;
+	right: 0;
+	bottom: 0;
+	left: var(--nav-width, 208px);
+	z-index: 60;
+	background: var(--bg);
+	color: var(--text);
+	overflow: hidden;
+}
+.settings-region > .settings-workspace {
+	position: absolute;
+	inset: 0;
+	left: 0;
+	z-index: auto;
+}
+/* Editorial headings: Georgia serif for the workspace title and card titles. */
+.settings-region h2 {
+	font-family: var(--serif);
+	font-size: 26px;
+	font-weight: 600;
+	letter-spacing: -0.015em;
+}
+.settings-region .card-head h3,
+.settings-region h3 {
+	font-family: var(--serif);
+	font-size: 17px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+}
+.settings-region .hint,
+.settings-region .muted-hint,
+.settings-region .card-sub { font-family: var(--sans); }
+.settings-region .settings-rail {
+	--rail-pad: 16px;
+}
+@media (max-width: 960px) {
+	.settings-region {
+		top: 0;
+		left: 0;
+		bottom: 64px;
+	}
+}
+@media (max-width: 640px) {
+	.settings-region h2 { font-size: 22px; }
+	.settings-region .card-head h3,
+	.settings-region h3 { font-size: 15px; }
+}
+@media (prefers-reduced-motion: reduce) {
+	.settings-region *,
+	.settings-region *::before,
+	.settings-region *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+}

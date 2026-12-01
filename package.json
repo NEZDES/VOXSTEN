@@ -1,7 +1,7 @@
 {
 	"name": "voxsten",
 	"private": true,
-	"version": "0.3.1",
+	"version": "0.3.2",
 	"overrides": { "@toast-ui/editor": { "dompurify": "^3.4.17" } },
 	"type": "module",
 	"scripts": {

@@ -10,10 +10,14 @@
 
 <style>
 	details { position:relative; }
-	summary { list-style:none; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:7px; height:34px; box-sizing:border-box; padding:7px 12px; border:1px solid #d5d7d0; border-radius:8px; background:#fff; color:#343832; font-family:inherit; font-size:13px; font-weight:600; line-height:18px; }
+	summary { list-style:none; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:8px; min-height:36px; box-sizing:border-box; padding:7px 12px; border:1px solid var(--border); border-radius:6px; background:var(--surface-2); color:var(--text); font-family:var(--sans); font-size:12px; font-weight:500; line-height:18px; transition:background 120ms,border-color 120ms; }
 	summary::-webkit-details-marker { display:none; }
-	.header summary { width:36px; padding:0; font-size:24px; }
-	.primary summary { background:#28705a; color:#fff; border-color:#28705a; }
+	.header summary { width:36px; padding:0; font-size:18px; }
+	summary:hover { background:var(--surface-3);border-color:var(--muted); }
+	summary:focus-visible { outline:2px solid var(--accent-bright);outline-offset:3px; }
+	summary[aria-disabled="true"] { opacity:.45;cursor:not-allowed; }
+	.primary summary { background:var(--accent); color:#fff; border-color:var(--accent); }
+	.primary summary:hover { background:var(--accent-hover);border-color:var(--accent-hover); }
 	.select { width:100%; min-width:0; max-width:100%; }
 	.select summary { width:100%; justify-content:space-between; font-weight:400; overflow:hidden; }
 	.selected-label { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-align:left; }
@@ -21,13 +25,11 @@
 	.header summary { line-height:1; }
 	.select summary[aria-disabled="true"] { opacity:.55; cursor:not-allowed; }
 	.select .menu { top:calc(100% + 4px); bottom:auto; right:0; min-width:100%; box-sizing:border-box; max-height:240px; overflow:auto; }
-	.menu { position:absolute; z-index:50; bottom:calc(100% + 6px); left:0; min-width:200px; display:flex; flex-direction:column; gap:4px; padding:6px; background:#fff; border:1px solid #d5d7d0; border-radius:10px; box-shadow:0 8px 28px #0002; }
+	.menu { position:absolute; z-index:50; bottom:calc(100% + 6px); left:0; min-width:210px; max-width:min(360px,calc(100vw - 36px)); display:flex; flex-direction:column; gap:3px; padding:5px; background:var(--surface); border:1px solid var(--border); border-radius:8px; box-shadow:0 10px 24px #0003; }
 	.header .menu { top:calc(100% + 6px); bottom:auto; left:auto; right:0; min-width:160px; }
-	.menu :global(button) { display:block; width:100%; min-height:34px; height:auto; padding:8px 10px; border:0 !important; border-radius:6px; background:transparent; color:#343832; text-align:left; font-family:inherit; font-size:13px; font-weight:600; line-height:18px; cursor:pointer; white-space:nowrap; }
-	.menu :global(button:hover), .menu :global(button:focus-visible) { background:#edf1eb; }
-	.menu :global(button:focus-visible) { outline:2px solid #28705a; outline-offset:-2px; }
-	:global(body[data-theme="dark"]) summary, :global(body[data-theme="dark"]) .menu { background:#262926; color:#eef1eb; border-color:#59645a; }
-	:global(body[data-theme="dark"]) .primary summary { background:#28705a; color:white; border-color:#28705a; }
-	:global(body[data-theme="dark"]) .menu :global(button) { color:#eef1eb; }
-	:global(body[data-theme="dark"]) .menu :global(button:hover), :global(body[data-theme="dark"]) .menu :global(button:focus-visible) { background:#3a433b; }
+	.menu :global(button) { display:block; width:100%; min-height:36px; height:auto; padding:8px 10px; border:0 !important; border-radius:5px; background:transparent; color:var(--text); text-align:left; font-family:var(--sans); font-size:12px; font-weight:500; line-height:18px; cursor:pointer; white-space:normal; }
+	.menu :global(button:hover), .menu :global(button:focus-visible) { background:var(--accent-soft); }
+	.menu :global(button:focus-visible) { outline:2px solid var(--accent-bright); outline-offset:-2px; }
+	@media(max-width:740px){summary,.menu :global(button){min-height:44px}.menu{max-width:calc(100vw - 36px)}}
+	@media(prefers-reduced-motion:reduce){summary{transition:none}}
 </style>
