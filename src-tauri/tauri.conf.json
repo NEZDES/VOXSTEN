@@ -1,0 +1,64 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "VØXSTEN",
+  "mainBinaryName": "voxsten",
+  "version": "0.3.0",
+  "identifier": "software.nzds.voxsten",
+  "build": {
+    "frontendDist": "../build",
+    "devUrl": "http://localhost:5173",
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "VØXSTEN",
+        "width": 960,
+        "height": 640,
+        "minWidth": 1010,
+        "minHeight": 640,
+        "resizable": true,
+        "dragDropEnabled": true,
+        "fullscreen": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' asset: http://asset.localhost; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost data:; media-src 'self' asset: http://asset.localhost",
+      "assetProtocol": { "enable": true, "scope": ["$APPDATA/**", "$APPLOCALDATA/**", "$AUDIO/**", "$VIDEO/**", "$DOWNLOAD/**", "$DESKTOP/**", "$DOCUMENT/**"] }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "msi", "dmg", "app"],
+    "publisher": "NZDS/SOFTWARE",
+    "createUpdaterArtifacts": false,
+    "shortDescription": "VØXSTEN by NZDS/SOFTWARE. Sound into substance.",
+    "longDescription": "VØXSTEN by NZDS/SOFTWARE is a local-first transcription application, independently forked from kwexz's MIT-licensed GigaAM Desktop.",
+    "resources": {
+      "target/release/DirectML.dll": "DirectML.dll",
+      "target/release/onnxruntime_providers_shared.dll": "onnxruntime_providers_shared.dll",
+      "target/release/onnxruntime_providers_cuda.dll": "onnxruntime_providers_cuda.dll",
+      "target/release/onnxruntime_providers_tensorrt.dll": "onnxruntime_providers_tensorrt.dll",
+      "target/release/onnxruntime_providers_nv_tensorrt_rtx.dll": "onnxruntime_providers_nv_tensorrt_rtx.dll",
+      "../docs/README-RELEASE.md": "README-RELEASE.md",
+      "../docs/THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
+      "../LICENSE": "LICENSE"
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "macOS": {
+      "entitlements": "Entitlements.plist",
+      "infoPlist": "Info.plist",
+      "minimumSystemVersion": "15.0"
+    },
+    "android": {
+      "debugApplicationIdSuffix": ".debug"
+    }
+  }
+}

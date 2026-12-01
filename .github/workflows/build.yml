@@ -1,0 +1,236 @@
+# Source CI for the Flutter/Rust candidate.
+#
+# This workflow is a source check, not a release pipeline: it uses read-only
+# repository permissions, downloads no model weights, needs no credentials,
+# devices or signing keys, and produces only a short-lived unsigned QA APK.
+# The legacy Tauri desktop shell (Svelte frontend + `tauri-shell` feature) is
+# deliberately not built here; the Flutter client plus the `flutter-bridge`
+# Rust library is the shipping path.
+# Third-party actions are pinned to full commit SHAs; the hygiene job below
+# rejects tags, write permissions and anything else that widens this.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: 3.38.8
+  ANDROID_NDK_VERSION: 28.2.13676358
+
+jobs:
+  flutter:
+    name: flutter analyze and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2  # v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Toolchain version
+        run: flutter --version
+      - name: Resolve packages
+        working-directory: flutter_app
+        run: flutter pub get
+      - name: Static analysis
+        working-directory: flutter_app
+        run: flutter analyze --no-pub
+      # Golden baselines render Windows system fonts and skip on other hosts.
+      - name: Widget and unit tests
+        working-directory: flutter_app
+        run: flutter test --no-pub --reporter expanded
+
+  rust-bridge:
+    name: windows build and rust bridge tests
+    runs-on: windows-2025
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3  # 1.99.0
+        with:
+          # A SHA pin no longer names the toolchain; state it.
+          toolchain: 1.99.0
+      # The Flutter bridge is the supported build shape: no Tauri shell and no
+      # model weights. `ort` fetches its public ONNX Runtime binaries while
+      # building; no model files are read or written.
+      - name: Bridge library tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --no-default-features --features flutter-bridge
+      - name: Android staging script behaviour suite
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/tests/test_build_voxsten_android.ps1
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2  # v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      # Automatic Windows build check: the release library plus the real
+      # Flutter runner, proving the shipping shape compiles. The bundle is
+      # discarded: nothing is signed, installed or uploaded.
+      - name: Build Rust bridge release library
+        run: cargo build --locked --manifest-path src-tauri/Cargo.toml --release --lib --no-default-features --features flutter-bridge
+      - name: Resolve Flutter packages
+        working-directory: flutter_app
+        run: flutter pub get
+      - name: Build Flutter Windows runner
+        working-directory: flutter_app
+        run: flutter build windows --release
+
+  android-arm64:
+    name: android arm64 build (unsigned)
+    runs-on: windows-2025
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2  # v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3  # 1.99.0
+        with:
+          # A SHA pin no longer names the toolchain; state it.
+          toolchain: 1.99.0
+          targets: aarch64-linux-android
+      # The hosted image ships NDK 27.3/29.0/30.0; the project pins 28.2 (also
+      # the Gradle `ndkVersion`). Install that one revision into the runner's
+      # SDK. Nothing is installed on a developer machine from here.
+      - name: Provision pinned Android NDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:ANDROID_NDK_VERSION
+          $sdk = $env:ANDROID_HOME
+          if (-not $sdk) { $sdk = $env:ANDROID_SDK_ROOT }
+          if (-not $sdk) { $sdk = 'C:\Android\android-sdk' }
+          if (-not (Test-Path -LiteralPath $sdk -PathType Container)) { throw "Android SDK not found: $sdk" }
+          $ndk = Join-Path $sdk "ndk\$version"
+          if (-not (Test-Path -LiteralPath (Join-Path $ndk 'source.properties') -PathType Leaf)) {
+            $sdkmanager = Get-ChildItem -LiteralPath (Join-Path $sdk 'cmdline-tools') -Filter 'sdkmanager.bat' -Recurse -File |
+              Select-Object -First 1
+            if (-not $sdkmanager) { throw 'sdkmanager.bat not found under cmdline-tools' }
+            & $sdkmanager.FullName "--sdk_root=$sdk" --install "ndk;$version"
+            if ($LASTEXITCODE -ne 0) { throw "sdkmanager failed to install ndk;$version" }
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path $ndk 'source.properties') -PathType Leaf)) {
+            throw "NDK $version is still missing after install"
+          }
+          "ANDROID_NDK_HOME=$ndk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ANDROID_NDK_ROOT=$ndk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      # Builds and verifies the ARM64 bridge (16 KiB ELF alignment, expected C
+      # symbol) and stages it into jniLibs. The script itself signs nothing,
+      # downloads nothing, installs nothing and never touches a device.
+      - name: Stage ARM64 bridge into jniLibs
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File scripts/build_voxsten_android.ps1 `
+            -NdkRoot "$env:ANDROID_NDK_HOME" `
+            -NdkVersion "$env:ANDROID_NDK_VERSION" `
+            -CargoTargetDir "$env:RUNNER_TEMP\cargo-target"
+      - name: Resolve packages
+        working-directory: flutter_app
+        run: flutter pub get
+      # The Gradle gate fails this build unless exactly android-arm64 is
+      # requested and both staged libraries are present.
+      - name: Build unsigned ARM64 APK
+        working-directory: flutter_app
+        run: flutter build apk --release --target-platform android-arm64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: qa-android-arm64-unsigned
+          path: flutter_app/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 2
+
+  workflow-hygiene:
+    name: workflow syntax and action pins
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - name: Check YAML, action pins and permissions
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          try:
+              import yaml
+          except ImportError:
+              yaml = None
+
+          EXPECTED = {
+              'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+              'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9',
+              'subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2',
+              'dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3',
+          }
+          PIN_RE = re.compile(r'^[\w.-]+/[\w.-]+@[0-9a-f]{40}$')
+          TOOLCHAIN_RE = re.compile(r'^\s*toolchain:\s*1\.99\.0\s*$', re.M)
+          USES_RE = re.compile(r'^\s*-?\s*uses:\s*([^\s#]+)', re.M)
+          # Split so this checker's own text does not trip the scan.
+          FORBIDDEN = ('pull_request' + '_target', 'workflow' + '_run', 'self' + '-hosted', 'secrets' + '.')
+
+          failures = []
+          workflows = sorted(pathlib.Path('.github/workflows').glob('*.y*ml'))
+          if not workflows:
+              failures.append('no workflow files found')
+
+          for path in workflows:
+              text = path.read_text(encoding='utf-8')
+              if yaml is not None:
+                  try:
+                      parsed = yaml.safe_load(text)
+                  except Exception as exc:  # report, do not hide
+                      failures.append(f'{path}: YAML parse error: {exc}')
+                      continue
+                  if not isinstance(parsed, dict):
+                      failures.append(f'{path}: workflow is not a mapping')
+              for token in FORBIDDEN:
+                  if token in text:
+                      failures.append(f'{path}: forbidden token {token!r}')
+              for ref in USES_RE.findall(text):
+                  if ref not in EXPECTED:
+                      failures.append(f'{path}: unpinned or unexpected action {ref!r}')
+                  elif not PIN_RE.match(ref):
+                      failures.append(f'{path}: action {ref!r} is not a 40-char commit SHA')
+              if 'dtolnay/rust-toolchain@' in text and not TOOLCHAIN_RE.search(text):
+                  failures.append(f'{path}: rust-toolchain pin must pass toolchain: 1.99.0 explicitly')
+              if 'permissions:' not in text:
+                  failures.append(f'{path}: missing top-level permissions block')
+              for line in text.splitlines():
+                  if re.match(r'^\s+(contents|actions|packages|id-token|issues):\s*write\s*$', line):
+                      failures.append(f'{path}: write permission {line.strip()!r}')
+              if path.name == 'release.yml':
+                  if 'workflow_dispatch' not in text:
+                      failures.append(f'{path}: release QA workflow must be manual')
+                  for trigger in ('pull_request:', 'push:'):
+                      if trigger in text:
+                          failures.append(f'{path}: release QA workflow must not run on {trigger}')
+                  if "vars.VOXSTEN_QA_PACKAGE == 'true'" not in text:
+                      failures.append(f'{path}: release QA workflow needs the explicit gate')
+
+          for message in failures:
+              print(f'FAIL {message}')
+          print(f'checked {len(workflows)} workflow file(s); {len(failures)} problem(s)')
+          sys.exit(1 if failures else 0)
+          PY

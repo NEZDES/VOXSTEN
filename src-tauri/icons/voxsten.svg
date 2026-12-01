@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="VØXSTEN">
+  <title>VØXSTEN — Sound into substance</title>
+  <rect x="0" y="0" width="1024" height="1024" rx="208" fill="#121014"/>
+  <rect x="8" y="8" width="1008" height="1008" rx="200" fill="none" stroke="#38323E" stroke-width="8"/>
+  <circle cx="512" cy="512" r="316" fill="none" stroke="#8F2445" stroke-width="84"/>
+  <g transform="rotate(-45 512 512)" fill="none" stroke="#B63B60" stroke-linecap="butt">
+    <path d="M142 512h132" stroke-width="26"/>
+    <path d="M294 512h132" stroke-width="60"/>
+    <path d="M446 512h132" stroke-width="88"/>
+    <path d="M598 512h132" stroke-width="60"/>
+    <path d="M750 512h132" stroke-width="26"/>
+  </g>
+</svg>

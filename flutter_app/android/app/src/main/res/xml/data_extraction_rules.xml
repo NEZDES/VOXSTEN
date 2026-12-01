@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Deny both cloud backup and device-to-device transfer of all app data.
+  android:allowBackup="false" on <application> already opts the app out; this
+  file makes the intent explicit for Android 12+ (API 31+) where data
+  extraction rules govern device-to-device transfer. Every storage domain the
+  app writes to (filesDir imports, cache, preferences) is excluded.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+    </device-transfer>
+</data-extraction-rules>

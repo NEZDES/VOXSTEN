@@ -1,0 +1,23 @@
+# The project name stays "gigaam" on purpose: it names the existing `gigaam_data`
+# volume and the running service. Renaming it would orphan stored data, so the
+# project and volume identity are kept; only the image name tracks VØXSTEN.
+name: gigaam
+services:
+  web:
+    # Locally built image for this repository. The server binary and the
+    # GIGAAM_SERVER_* variables keep their upstream names as the unchanged contract.
+    image: voxsten-asr:f9a2428
+    build: .
+    ports:
+      - "127.0.0.1:8080:80"
+    environment:
+      GIGAAM_SERVER_TOKEN: ${GIGAAM_SERVER_TOKEN:?Set a server token}
+    volumes:
+      - type: bind
+        source: ${GIGAAM_MODELS_DIR:?Set the existing model directory}
+        target: /models
+        read_only: true
+      - data:/data
+    restart: unless-stopped
+volumes:
+  data:

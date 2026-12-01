@@ -1,0 +1,108 @@
+# Manual QA packaging only — not a release pipeline.
+#
+# It publishes nothing, signs nothing, stages no model weights and builds no
+# installer. Jobs stay skipped unless the repository variable
+# VOXSTEN_QA_PACKAGE is exactly `true`, so a stray dispatch cannot produce
+# artifacts. The output is an unsigned, weight-free Windows x64 preview ZIP
+# for local QA of the Flutter/Rust candidate; the offline consumer package
+# with pinned models is built separately by an explicit caller.
+#
+# The packaged core is the preview entrypoint: it refuses to start without
+# VOXSTEN_PROFILE_BASE pointing at an isolated directory and
+# VOXSTEN_TEST_KEYRING=1, so this ZIP cannot open a live profile or pass
+# itself off as a distributable production package. The packager writes
+# README-PREVIEW.md and start-preview.cmd into the archive and records the
+# preview/unsigned state in MANIFEST.json; the gate below re-checks that
+# from the finished ZIP. Third-party actions are pinned to full commit SHAs.
+name: qa package (manual, unsigned, no publication)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-package-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FLUTTER_VERSION: 3.38.8
+
+jobs:
+  windows-portable:
+    name: windows x64 portable QA zip
+    if: vars.VOXSTEN_QA_PACKAGE == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2  # v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3  # 1.99.0
+        with:
+          # A SHA pin no longer names the toolchain; state it.
+          toolchain: 1.99.0
+      - name: Build Rust core for the Flutter bridge
+        run: cargo build --locked --manifest-path src-tauri/Cargo.toml --release --lib --no-default-features --features flutter-bridge
+      - name: Resolve packages
+        working-directory: flutter_app
+        run: flutter pub get
+      - name: Build Flutter Windows runner
+        working-directory: flutter_app
+        run: flutter build windows --release
+      # No --installer, no --essential-model-dir and no --readme: an unsigned
+      # preview ZIP without weights or installer. The packager itself adds
+      # README-PREVIEW.md and start-preview.cmd; docs/README-RELEASE.md is a
+      # legacy non-preview install note and must not ship in a QA archive.
+      - name: Package portable preview QA zip
+        shell: pwsh
+        run: |
+          python scripts/package_voxsten_flutter.py `
+            --runner flutter_app/build/windows/x64/runner/Release `
+            --rust-release src-tauri/target/release `
+            --output dist `
+            --version 0.3.0 `
+            --license LICENSE `
+            --notices docs/THIRD_PARTY_NOTICES.md
+      # Fails closed if the archive could read as a production download.
+      - name: Verify preview-only QA manifest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Get-ChildItem -LiteralPath dist -Filter '*.zip' | Select-Object -First 1
+          if (-not $zip) { throw 'no portable ZIP was produced' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($zip.FullName)
+          try {
+            $names = @($archive.Entries | ForEach-Object { $_.FullName })
+            if ($names -notcontains 'README-PREVIEW.md') { throw 'README-PREVIEW.md missing from the archive' }
+            if ($names -notcontains 'MANIFEST.json') { throw 'MANIFEST.json missing from the archive' }
+            if ($names | Where-Object { $_ -like '*setup*.exe' }) { throw 'an installer is present in a preview QA archive' }
+            if ($names | Where-Object { $_ -like 'models/*' }) { throw 'model weights are present in a weight-free preview QA archive' }
+            $reader = New-Object System.IO.StreamReader($archive.GetEntry('MANIFEST.json').Open())
+            try { $manifest = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+            if ($manifest.signing.status -ne 'unsigned') { throw 'manifest does not record an unsigned build' }
+            if ($manifest.models.essential_included -ne $false) { throw 'manifest claims bundled model weights' }
+            if ($manifest.installer.built -ne $false) { throw 'manifest claims an installer' }
+            if ($manifest.preview.requires_isolated_profile -ne $true) { throw 'manifest does not require an isolated profile' }
+            if ($manifest.preview.requires_test_keyring -ne $true) { throw 'manifest does not require the test keyring' }
+            'preview QA archive verified: unsigned, no weights, no installer, isolated profile and test keyring required'
+          } finally {
+            $archive.Dispose()
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: qa-windows-x64-preview-unsigned
+          # MANIFEST.json and the in-archive checksum list stay inside the ZIP;
+          # only the archive and the sidecar checksums are uploaded.
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 3

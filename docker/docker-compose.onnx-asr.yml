@@ -1,0 +1,32 @@
+# Optional self-hosted OpenAI-compatible onnx-asr STT server.
+# VØXSTEN core never requires Docker. The external image, the ONNX_ASR_* variables
+# and the onnx_asr_cache volume stay unchanged; only the local container name follows
+# the product. No project name is set, so compose keeps using the directory name.
+services:
+  onnx-asr-server:
+    image: python:3.12-slim
+    container_name: voxsten-onnx-asr
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      - ONNX_ASR_MODEL=gigaam-v3-e2e-rnnt
+      - ONNX_ASR_PORT=8787
+    volumes:
+      - onnx_asr_cache:/root/.cache/huggingface
+    command: >
+      sh -c "pip install --no-cache-dir onnx-asr[cpu,hub] fastapi uvicorn python-multipart &&
+      python -c 'import os, tempfile, uvicorn, onnx_asr; from fastapi import FastAPI, UploadFile, File, Form;
+      app = FastAPI(); model = onnx_asr.load_model(os.environ[\"ONNX_ASR_MODEL\"]);
+      @app.get(\"/v1/models\")
+      def models(): return {\"data\": [{\"id\": os.environ[\"ONNX_ASR_MODEL\"]}]};
+      @app.post(\"/v1/audio/transcriptions\")
+      async def tr(file: UploadFile = File(...), model_name: str = Form(default=\"\", alias=\"model\")):
+          with tempfile.NamedTemporaryFile(suffix=\".wav\") as f:
+              f.write(await file.read()); f.flush();
+              res = model.recognize(f.name);
+              return {\"text\": res};
+      uvicorn.run(app, host=\"0.0.0.0\", port=8787)'"
+    restart: unless-stopped
+
+volumes:
+  onnx_asr_cache:

@@ -1,0 +1,887 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GigaAM Desktop Workstation — Интерактивный UX-макет</title>
+<style>
+:root {
+  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --mono: "Cascadia Mono", Consolas, monospace;
+  --bg: #161816;
+  --panel: #1f221f;
+  --panel-2: #272b27;
+  --border: #383e38;
+  --text: #eef0ec;
+  --muted: #a6aea4;
+  --accent: #8fb973;
+  --accent-fg: #11160e;
+  --warn: #e0a952;
+  --danger: #e06c60;
+  --focus: #a8d48a;
+}
+[data-layout="b"] {
+  --bg: #f3f1ec;
+  --panel: #ffffff;
+  --panel-2: #ebe8e0;
+  --border: #cfcabe;
+  --text: #1c1e1b;
+  --muted: #5a5f58;
+  --accent: #2f5e3d;
+  --accent-fg: #ffffff;
+  --warn: #8c5808;
+  --danger: #a82e24;
+  --focus: #1f4f2d;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: var(--font);
+  font-size: 13.5px;
+  line-height: 1.45;
+  background: var(--bg);
+  color: var(--text);
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+button, select, input {
+  font: inherit;
+  color: inherit;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 5px 10px;
+}
+button { cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:disabled { opacity: 0.48; cursor: not-allowed; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+.brand { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.brand strong { font-size: 14px; letter-spacing: 0.01em; }
+.badge {
+  font-size: 11.5px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--muted);
+}
+.badge.state { color: var(--text); border-color: var(--accent); font-family: var(--mono); }
+.switch-group { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+.switch-group button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-fg);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.ux-note {
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 14px;
+  font-size: 12.5px;
+}
+.ux-note[hidden] { display: none; }
+.workspace {
+  flex: 1;
+  display: grid;
+  min-height: 640px;
+  max-width: 1440px;
+  width: 100%;
+  margin: 0 auto;
+}
+[data-layout="a"] .workspace {
+  grid-template-columns: minmax(430px, 52%) 1fr;
+  gap: 12px;
+  padding: 12px;
+}
+[data-layout="b"] .workspace {
+  grid-template-columns: 230px 215px 1fr;
+  grid-template-rows: auto 1fr;
+  gap: 0;
+}
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+[data-layout="b"] .panel { border-radius: 0; border-right: 1px solid var(--border); border-top: 0; }
+[data-layout="b"] .operate-zone {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-2);
+}
+[data-layout="a"] .only-b { display: none !important; }
+[data-layout="b"] .only-a { display: none !important; }
+.sec-title {
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin: 0;
+  font-weight: 600;
+}
+.source-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 6px;
+}
+[data-layout="b"] .source-grid { display: flex; flex-wrap: wrap; gap: 4px; }
+.src-btn {
+  text-align: left;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+[data-layout="b"] .src-btn { padding: 4px 8px; flex-direction: row; align-items: center; gap: 6px; }
+.src-btn[aria-checked="true"] {
+  border-color: var(--accent);
+  background: var(--panel);
+  box-shadow: inset 3px 0 0 var(--accent);
+  font-weight: 600;
+}
+.src-sub { font-size: 11px; color: var(--muted); font-weight: 400; }
+[data-layout="b"] .src-sub { display: none; }
+.picker-box {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+[data-layout="b"] .picker-box {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 4px 8px;
+}
+.alert {
+  padding: 7px 9px;
+  border-radius: 4px;
+  border-left: 3px solid var(--warn);
+  background: var(--bg);
+  font-size: 12px;
+}
+.alert.err { border-left-color: var(--danger); }
+.tracks { display: flex; flex-direction: column; gap: 6px; }
+[data-layout="b"] .tracks { flex-direction: row; align-items: center; gap: 10px; }
+.track-row {
+  display: grid;
+  grid-template-columns: 165px 1fr 48px;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+[data-layout="b"] .track-row { grid-template-columns: auto 70px auto; gap: 5px; }
+.meter {
+  height: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.meter-fill {
+  height: 100%;
+  width: 8%;
+  background: var(--accent);
+  transition: width 120ms linear;
+}
+.controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.btn-primary {
+  background: var(--accent);
+  color: var(--accent-fg);
+  border-color: var(--accent);
+  font-weight: 600;
+  padding: 7px 14px;
+}
+.btn-danger {
+  background: var(--danger);
+  color: #fff;
+  border-color: var(--danger);
+  font-weight: 600;
+}
+.timer { font-family: var(--mono); font-size: 15px; font-weight: 600; min-width: 58px; }
+details.adv {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+  font-size: 12px;
+}
+[data-layout="b"] details.adv { border-top: 0; padding-top: 0; }
+details.adv summary { cursor: pointer; color: var(--muted); font-weight: 600; }
+.adv-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
+}
+.hist-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  overflow-y: auto;
+  max-height: 220px;
+}
+[data-layout="b"] .hist-list { max-height: none; }
+.hist-item {
+  width: 100%;
+  text-align: left;
+  padding: 7px 9px;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+}
+.hist-item[aria-current="true"] {
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent);
+  font-weight: 600;
+}
+.timeline-nav {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.timeline-nav button {
+  width: 100%;
+  text-align: left;
+  font-size: 12px;
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+}
+.transcript-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  max-height: 440px;
+  padding-right: 4px;
+}
+.utterance {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel-2);
+}
+[data-layout="b"] .utterance { background: var(--panel); border-left: 3px solid var(--border); }
+.utterance.decision { border-left: 3px solid var(--accent); }
+.utt-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.utt-time { font-family: var(--mono); color: var(--text); font-weight: 600; }
+.utt-text { margin: 0; outline: none; }
+.utt-text:focus { background: var(--bg); padding: 2px 4px; border-radius: 3px; }
+.bar-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+@media (prefers-reduced-motion: reduce) {
+  .meter-fill { transition: none; }
+}
+@media (max-width: 980px) {
+  [data-layout="a"] .workspace, [data-layout="b"] .workspace {
+    grid-template-columns: 1fr;
+  }
+}
+</style>
+</head>
+<body data-layout="a">
+
+<header class="topbar" role="banner">
+  <div class="brand">
+    <strong>GigaAM Desktop Workstation</strong>
+    <span class="badge">Интерактивный макет · все данные демонстрационные</span>
+    <span class="badge">Локальный ASR (без Docker и облака)</span>
+    <span class="badge state" id="stateBadge" aria-live="polite">Состояние: Ожидание</span>
+  </div>
+  <div class="switch-group" role="group" aria-label="Выбор концепции интерфейса">
+    <button type="button" id="btnLayoutA" aria-pressed="true" onclick="setLayout('a')">A: Пульт захвата (2–3 клика)</button>
+    <button type="button" id="btnLayoutB" aria-pressed="false" onclick="setLayout('b')">B: Документ и таймлайн</button>
+    <button type="button" id="btnUxNote" aria-expanded="false" onclick="toggleUxNote()">UX-заметка</button>
+  </div>
+</header>
+
+<section id="uxNote" class="ux-note" hidden aria-label="UX-заметка и компромиссы">
+  <strong>UX-рекомендация и компромиссы:</strong>
+  <b>Вариант A (Пульт захвата)</b> выносит выбор источника, индикаторы дорожек и запуск на первый план — запись стартует в 2 действия без открытия скрытых шторок, история вторична. Компромисс: меньше экранного места под длинное чтение.
+  <b>Вариант B (Документ и таймлайн)</b> сворачивает запись в постоянную верхнюю ленту и добавляет колонку навигации по маркерам/решениям на светлом фоне — оптимально для разбора 40-минутных технических синкапов.
+  <em>Рекомендация:</em> взять структуру B как базовую для инспектора, но открывать компактный пульт A при старте по хоткею <code>Ctrl+Shift+R (демо)</code>.
+</section>
+
+<main class="workspace">
+  <!-- PRIMARY SURFACE: OPERATE -->
+  <section class="panel operate-zone" aria-label="Управление записью">
+    <div class="bar-row only-a">
+      <h2 class="sec-title">Источник звука</h2>
+      <span class="badge">Хоткей: Ctrl+Shift+R (демо)</span>
+    </div>
+
+    <div class="source-grid" role="radiogroup" aria-label="Источник аудио">
+      <button type="button" class="src-btn" role="radio" aria-checked="true" data-src="mic_app" onclick="selectSource('mic_app')">
+        <span>Микрофон + приложение</span>
+        <span class="src-sub">2 дорожки: Я / Собеседники</span>
+      </button>
+      <button type="button" class="src-btn" role="radio" aria-checked="false" data-src="mic" onclick="selectSource('mic')">
+        <span>Микрофон</span>
+        <span class="src-sub">1 дорожка: Я</span>
+      </button>
+      <button type="button" class="src-btn" role="radio" aria-checked="false" data-src="app" onclick="selectSource('app')">
+        <span>Приложение</span>
+        <span class="src-sub">1 дорожка: Окно</span>
+      </button>
+      <button type="button" class="src-btn" role="radio" aria-checked="false" data-src="mic_sys" onclick="selectSource('mic_sys')">
+        <span>Микрофон + система</span>
+        <span class="src-sub">2 дорожки: Я / Система</span>
+      </button>
+      <button type="button" class="src-btn" role="radio" aria-checked="false" data-src="sys" onclick="selectSource('sys')">
+        <span>Весь системный звук</span>
+        <span class="src-sub">1 дорожка: Лупбэк ОС</span>
+      </button>
+    </div>
+
+    <div class="picker-box" id="appPickerBox">
+      <label for="appSelect"><strong>Приложение</strong> <span class="badge">примеры процессов, не allowlist</span>:</label>
+      <select id="appSelect" onchange="onAppChange()">
+        <option value="zoom">Zoom — Zoom.exe [активно · есть звук]</option>
+        <option value="ayugram">AyuGram — AyuGram.exe [активно · звонок]</option>
+        <option value="trueconf">TrueConf — TrueConf.exe [ожидание потока]</option>
+        <option value="telemost">Яндекс Телемост (desktop) — Telemost.exe [закрыто / нет звука]</option>
+        <option value="brave">Brave — brave.exe [активно · браузер]</option>
+      </select>
+      <label style="font-size:12px;display:inline-flex;align-items:center;gap:4px;">
+        <input type="checkbox" id="simNoSound" onchange="onAppChange()"> Сымитировать «приложение закрыто / нет звука»
+      </label>
+      <div id="browserNotice" class="alert" hidden>
+        Заметка: <strong>Записывается звук браузера, не отдельной вкладки</strong> (процесс <code>brave.exe</code> целиком).
+      </div>
+      <div id="appErrorBox" class="alert err" hidden role="alert">
+        <strong>Процесс недоступен или нет аудиопотока.</strong> Запись этого источника заблокирована. Автоматическая подмена на захват всей системы никогда не выполняется.
+        <div style="margin-top:5px;display:flex;gap:6px;">
+          <button type="button" onclick="recoverApp()">Перепроверить окно</button>
+          <button type="button" onclick="selectHealthyApp()">Выбрать Zoom.exe</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="tracks" id="tracksBox" aria-label="Уровни выбранных дорожек">
+      <div class="track-row" id="track1Row">
+        <span id="track1Label">Дорожка 1 · Я (Микрофон)</span>
+        <div class="meter" aria-hidden="true"><div class="meter-fill" id="meter1"></div></div>
+        <span id="db1" class="utt-time">-18 дБ</span>
+      </div>
+      <div class="track-row" id="track2Row">
+        <span id="track2Label">Дорожка 2 · Собеседники</span>
+        <div class="meter" aria-hidden="true"><div class="meter-fill" id="meter2"></div></div>
+        <span id="db2" class="utt-time">-14 дБ</span>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button type="button" class="btn-primary" id="btnRecord" onclick="startRecording()">Начать запись</button>
+      <button type="button" id="btnPause" onclick="togglePause()" disabled>Пауза</button>
+      <button type="button" class="btn-danger" id="btnStop" onclick="stopRecording()" disabled>Остановить</button>
+      <span class="timer" id="timerDisplay" aria-live="off">00:00</span>
+      <button type="button" id="btnImport" onclick="importFile()" title="Открыть локальный аудиофайл">Импорт файла…</button>
+    </div>
+
+    <details class="adv">
+      <summary>Параметры ASR, диаризации и саммари (GigaAM v3 E2E CTC INT8)</summary>
+      <div class="adv-grid">
+        <label>Модель ASR:
+          <select id="asrModel">
+            <option value="int8">GigaAM v3 E2E CTC INT8 (по умолчанию, быстрый CPU)</option>
+            <option value="fp32">GigaAM v3 E2E CTC FP32 (загрузка по запросу, без гарантии прироста точности)</option>
+          </select>
+        </label>
+        <label style="display:flex;align-items:center;gap:6px;">
+          <input type="checkbox" id="optDiar" checked onchange="renderTranscript()"> Разделение говорящих (диаризация / 2 дорожки)
+        </label>
+        <label style="display:flex;align-items:center;gap:6px;">
+          <input type="checkbox" id="optLlm" onchange="renderSummary()"> Саммари: подключена локальная LLM (опционально)
+        </label>
+      </div>
+    </details>
+
+    <!-- Secondary history inside Left Panel for Layout A -->
+    <div class="only-a" style="border-top:1px solid var(--border);padding-top:8px;margin-top:auto;">
+      <div class="bar-row" style="margin-bottom:6px;">
+        <h3 class="sec-title">Недавние сеансы</h3>
+        <label class="sec-title" for="searchA">Фильтр:</label>
+        <input type="search" id="searchA" placeholder="Поиск по истории…" oninput="syncSearch(this.value)" style="flex:1;">
+      </div>
+      <div id="histMountA"></div>
+    </div>
+  </section>
+
+  <!-- LAYOUT B COLUMN 1: SESSIONS & FILTER -->
+  <aside class="panel only-b" aria-label="История и поиск">
+    <h2 class="sec-title">Сеансы</h2>
+    <label for="searchB" class="sec-title">Поиск по истории</label>
+    <input type="search" id="searchB" placeholder="SQL, миграция, индекс…" oninput="syncSearch(this.value)">
+    <div id="histMountB" style="margin-top:4px;"></div>
+  </aside>
+
+  <!-- LAYOUT B COLUMN 2: TIMELINE & CHAPTERS FOR LONG CALLS -->
+  <nav class="panel only-b" aria-label="Таймлайн и события созвона">
+    <h2 class="sec-title">Карта созвона</h2>
+    <div class="switch-group" style="margin-bottom:4px;">
+      <button type="button" id="fltAll" aria-pressed="true" onclick="setUttFilter('all')">Все реплики</button>
+      <button type="button" id="fltDec" aria-pressed="false" onclick="setUttFilter('decision')">Решения</button>
+    </div>
+    <ul class="timeline-nav" id="timelineNav"></ul>
+  </nav>
+
+  <!-- SECONDARY SURFACE (A) / MAIN DOCUMENT (B): TRANSCRIPT INSPECTOR -->
+  <section class="panel" aria-label="Инспектор расшифровки">
+    <div class="bar-row">
+      <div>
+        <strong id="docTitle" style="font-size:15px;">Согласование SQL-миграции orders и задачи DB-412</strong>
+        <div id="docMeta" style="font-size:12px;color:var(--muted);">Источник: Микрофон + приложение (Zoom.exe) · 2 дорожки (Я / Собеседники) · GigaAM v3 INT8</div>
+      </div>
+      <div class="switch-group" role="tablist" aria-label="Режим просмотра результата">
+        <button type="button" role="tab" id="tabText" aria-selected="true" aria-pressed="true" onclick="switchTab('text')">Текст</button>
+        <button type="button" role="tab" id="tabSummary" aria-selected="false" aria-pressed="false" onclick="switchTab('summary')">Саммари</button>
+      </div>
+    </div>
+
+    <div class="bar-row">
+      <label for="uttSearch" style="font-size:12px;color:var(--muted);">Поиск по репликам (клик по тексту — правка):</label>
+      <input type="search" id="uttSearch" placeholder="Фильтр слов (CONCURRENTLY, DB-412)…" oninput="renderTranscript()" style="flex:1;">
+    </div>
+
+    <div id="viewText" class="transcript-list" role="region" aria-label="Расшифровка с таймкодами"></div>
+
+    <div id="viewSummary" hidden role="region" aria-label="Саммари сеанса" style="padding:10px;border:1px solid var(--border);border-radius:5px;background:var(--panel-2);"></div>
+
+    <footer class="bar-row" style="margin-top:auto;padding-top:8px;border-top:1px solid var(--border);">
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="btn-primary" onclick="copyResult()">Копировать</button>
+        <button type="button" onclick="exportResult()">Экспорт (.md / .txt)</button>
+        <button type="button" onclick="deleteSession()">Удалить сеанс</button>
+      </div>
+      <span id="actionFeedback" class="badge" aria-live="polite">Готово к редактированию и копированию</span>
+    </footer>
+  </section>
+</main>
+
+<script>
+const SESSIONS = [
+  {
+    id: "sql-mig",
+    title: "Согласование SQL-миграции orders и задачи DB-412",
+    meta: "Сегодня, 11:20 · 03:42 · Микрофон + приложение (Zoom.exe)",
+    items: [
+      { t: "00:14", sp: "Я", ch: "Схема таблицы", dec: false, txt: "Коллеги, по миграции таблицы orders: если добавим колонку tenant_id с DEFAULT в одной транзакции, на проде словим блокировку чтения." },
+      { t: "00:49", sp: "Собеседники", ch: "Индекс CONCURRENTLY", dec: false, txt: "Согласен. Давай разобьём на два шага: сначала ALTER TABLE orders ADD COLUMN tenant_id NULL без дефолта, а индекс построим через CREATE INDEX CONCURRENTLY." },
+      { t: "01:38", sp: "Я", ch: "Батчинг бэкфилла", dec: false, txt: "Принято. Бэкфилл старых строк пустим батчами по 5000 записей с паузой 100 мс, чтобы не положить реплику." },
+      { t: "02:25", sp: "Собеседники", ch: "План отката", dec: true, txt: "Решение: фиксируем zero-downtime миграцию в два релиза. Ограничение NOT NULL вешаем через VALIDATE CONSTRAINT только после бэкфилла." },
+      { t: "03:08", sp: "Я", ch: "Задача DB-412", dec: true, txt: "Решение: завожу задачу DB-412 на подготовку SQL-скрипта и прогон на staging сегодня до 17:00." }
+    ]
+  },
+  {
+    id: "standup",
+    title: "Короткая заметка: стендап по локальному ASR",
+    meta: "Вчера, 16:05 · 01:15 · Микрофон",
+    items: [
+      { t: "00:08", sp: "Я", ch: "Статус INT8", dec: false, txt: "Проверил квантованную модель GigaAM v3 E2E CTC INT8 на ноутбуке без GPU — задержка минимальная." },
+      { t: "00:44", sp: "Я", ch: "Решение по сборке", dec: true, txt: "Решение: оставляем INT8 моделью по умолчанию в установщике, а FP32 выносим в загрузку по запросу." }
+    ]
+  }
+];
+
+let state = "idle"; // idle | recording | processing | ready
+let paused = false;
+let currentSource = "mic_app";
+let activeSessionId = "sql-mig";
+let uttFilter = "all";
+let searchQuery = "";
+let sec = 0;
+let timerId = null;
+
+const SRC_CFG = {
+  mic: { tracks: ["Дорожка 1 · Я (Микрофон)"], app: false },
+  sys: { tracks: ["Дорожка 1 · Весь системный звук"], app: false },
+  app: { tracks: ["Дорожка 1 · Приложение (Собеседники)"], app: true },
+  mic_app: { tracks: ["Дорожка 1 · Я (Микрофон)", "Дорожка 2 · Собеседники (Приложение)"], app: true },
+  mic_sys: { tracks: ["Дорожка 1 · Я (Микрофон)", "Дорожка 2 · Система"], app: false }
+};
+
+function setLayout(mode) {
+  document.body.dataset.layout = mode;
+  document.getElementById("btnLayoutA").setAttribute("aria-pressed", mode === "a");
+  document.getElementById("btnLayoutB").setAttribute("aria-pressed", mode === "b");
+}
+
+function toggleUxNote() {
+  const el = document.getElementById("uxNote");
+  const btn = document.getElementById("btnUxNote");
+  el.hidden = !el.hidden;
+  btn.setAttribute("aria-expanded", !el.hidden);
+}
+
+function setState(next, note) {
+  state = next;
+  const labels = {
+    idle: "Ожидание", paused: "Пауза",
+    recording: paused ? "Пауза" : "Идёт запись",
+    processing: "Локальное распознавание…",
+    ready: "Готово"
+  };
+  document.getElementById("stateBadge").textContent = "Состояние: " + labels[next];
+  if (note) document.getElementById("actionFeedback").textContent = note;
+}
+
+function selectSource(src) {
+  if (state === "recording" || state === "paused" || state === "processing") return;
+  currentSource = src;
+  document.querySelectorAll(".src-btn").forEach(b => {
+    b.setAttribute("aria-checked", b.dataset.src === src);
+  });
+  const cfg = SRC_CFG[src];
+  document.getElementById("appPickerBox").style.display = cfg.app ? "flex" : "none";
+  document.getElementById("track1Label").textContent = cfg.tracks[0];
+  const r2 = document.getElementById("track2Row");
+  if (cfg.tracks[1]) {
+    r2.style.display = "grid";
+    document.getElementById("track2Label").textContent = cfg.tracks[1];
+  } else {
+    r2.style.display = "none";
+  }
+  onAppChange();
+}
+
+function onAppChange() {
+  const cfg = SRC_CFG[currentSource];
+  const app = document.getElementById("appSelect").value;
+  const sim = document.getElementById("simNoSound").checked;
+  const isBrowser = cfg.app && app === "brave";
+  const isClosed = cfg.app && (app === "telemost" || sim);
+  document.getElementById("browserNotice").hidden = !isBrowser;
+  document.getElementById("appErrorBox").hidden = !isClosed;
+  document.getElementById("btnRecord").disabled = isClosed || state === "recording" || state === "paused" || state === "processing";
+}
+
+function recoverApp() {
+  document.getElementById("simNoSound").checked = false;
+  if (document.getElementById("appSelect").value === "telemost") {
+    document.getElementById("appSelect").value = "zoom";
+  }
+  onAppChange();
+  document.getElementById("actionFeedback").textContent = "Демо: выбранный источник снова доступен.";
+}
+
+function selectHealthyApp() {
+  document.getElementById("appSelect").value = "zoom";
+  document.getElementById("simNoSound").checked = false;
+  onAppChange();
+}
+
+function startRecording() {
+  paused = false;
+  sec = 0;
+  setState("recording", "Запись начата: уровни активны только у выбранных дорожек.");
+  document.getElementById("btnRecord").disabled = true;
+  document.getElementById("btnPause").disabled = false;
+  document.getElementById("btnPause").textContent = "Пауза";
+  document.getElementById("btnStop").disabled = false;
+  clearInterval(timerId);
+  timerId = setInterval(() => {
+    if (paused) return;
+    sec++;
+    const m = String(Math.floor(sec / 60)).padStart(2, "0");
+    const s = String(sec % 60).padStart(2, "0");
+    document.getElementById("timerDisplay").textContent = m + ":" + s;
+    const v1 = 25 + ((sec * 17) % 60);
+    const v2 = 20 + ((sec * 23) % 65);
+    document.getElementById("meter1").style.width = v1 + "%";
+    document.getElementById("db1").textContent = "-" + (30 - Math.floor(v1 / 4)) + " дБ";
+    if (SRC_CFG[currentSource].tracks[1]) {
+      document.getElementById("meter2").style.width = v2 + "%";
+      document.getElementById("db2").textContent = "-" + (30 - Math.floor(v2 / 4)) + " дБ";
+    }
+  }, 1000);
+}
+
+function togglePause() {
+  if (state !== "recording" && state !== "paused") return;
+  paused = !paused;
+  const bp = document.getElementById("btnPause");
+  if (paused) {
+    setState("paused", "Пауза — захват приостановлен, локальный буфер сохранён.");
+    if (bp) bp.textContent = "▶ Продолжить";
+    document.getElementById("meter1").style.width = "4%";
+    document.getElementById("meter2").style.width = "4%";
+    document.getElementById("db1").textContent = "пауза";
+    document.getElementById("db2").textContent = "пауза";
+  } else {
+    setState("recording", "Идёт запись (локально, PCM 16 кГц)…");
+    if (bp) bp.textContent = "⏸ Пауза";
+  }
+}
+
+function stopRecording() {
+  if (timerId) { clearInterval(timerId); timerId = null; }
+  paused = false;
+  document.getElementById("btnPause").disabled = true;
+  document.getElementById("btnPause").textContent = "⏸ Пауза";
+  document.getElementById("btnStop").disabled = true;
+  document.getElementById("btnImport").disabled = false;
+  document.getElementById("meter1").style.width = "4%";
+  document.getElementById("meter2").style.width = "4%";
+  document.getElementById("db1").textContent = "-∞ дБ";
+  document.getElementById("db2").textContent = "-∞ дБ";
+  setState("processing", "Финализация аудио и дораспознавание хвоста (GigaAM v3)…");
+  const s = getActiveSession();
+  if (s && sec > 0) {
+    const mm = String(Math.floor(sec / 60)).padStart(2, "0");
+    const ss = String(sec % 60).padStart(2, "0");
+    s.items.push({ t: mm + ":" + ss, sp: "Вы", ch: "Канал 1 (Мик)", dec: true, txt: "Решение: зафиксирован новый фрагмент записи (" + mm + ":" + ss + ") в локальном хранилище." });
+  }
+  renderAll();
+  showFeedback("Запись остановлена, сегменты сохранены локально.");
+  setTimeout(function() {
+    setState("ready", "Готово — сеанс сохранён и расшифрован локально.");
+    onAppChange();
+  }, 350);
+}
+
+function importFile() {
+  if (state === "recording" || state === "paused") return;
+  setState("processing", "Локальная расшифровка файла стендап_команды.wav…");
+  let imp = SESSIONS.find(function(x) { return x.id === "imp-wav"; });
+  if (!imp) {
+    imp = {
+      id: "imp-wav",
+      title: "Импорт: стендап_команды.wav",
+      meta: "Источник: Локальный файл (WAV 16 кГц) · 1 дорожка · GigaAM v3 INT8",
+      items: [
+        { t: "00:09", sp: "Инженер", ch: "Файл", dec: false, txt: "Проверили офлайн-распознавание на длинной записи без сетевых вызовов." },
+        { t: "00:27", sp: "Тимлид", ch: "Файл", dec: true, txt: "Решение: оставляем экспорт в Markdown и SRT по умолчанию для всех локальных сессий." }
+      ]
+    };
+    SESSIONS.unshift(imp);
+  }
+  activeSessionId = imp.id;
+  renderAll();
+  showFeedback("Импортирован файл: стендап_команды.wav");
+  setTimeout(function() {
+    setState("idle", "Импорт завершён: файл обработан локально.");
+    onAppChange();
+  }, 300);
+}
+
+function getActiveSession() {
+  return SESSIONS.find(function(s) { return s.id === activeSessionId; }) || SESSIONS[0];
+}
+
+function showFeedback(msg) {
+  const el = document.getElementById("actionFeedback");
+  if (el) el.textContent = msg;
+}
+
+function syncSearch(val) {
+  searchQuery = String(val || "");
+  const a = document.getElementById("searchA");
+  const b = document.getElementById("searchB");
+  if (a && a.value !== searchQuery) a.value = searchQuery;
+  if (b && b.value !== searchQuery) b.value = searchQuery;
+  renderHistory();
+}
+
+function renderHistory() {
+  const q = searchQuery.trim().toLowerCase();
+  const filtered = SESSIONS.filter(function(s) {
+    if (!q) return true;
+    const inHead = (s.title + " " + s.meta).toLowerCase().includes(q);
+    const inItems = s.items.some(function(it) { return it.txt.toLowerCase().includes(q); });
+    return inHead || inItems;
+  });
+  ["histMountA", "histMountB"].forEach(function(id) {
+    const mount = document.getElementById(id);
+    if (!mount) return;
+    mount.replaceChildren();
+    const list = document.createElement("div");
+    list.className = "hist-list";
+    if (!filtered.length) {
+      const empty = document.createElement("div");
+      empty.className = "hist-item";
+      empty.textContent = "Ничего не найдено по запросу.";
+      list.appendChild(empty);
+    }
+    filtered.forEach(function(s) {
+      const item = document.createElement("div");
+      item.className = "hist-item" + (s.id === activeSessionId ? " active" : "");
+      const t = document.createElement("div");
+      t.style.fontWeight = "600";
+      t.textContent = s.title;
+      const m = document.createElement("div");
+      m.style.fontSize = "11px";
+      m.style.color = "var(--muted)";
+      m.textContent = "Реплик: " + s.items.length + " · " + s.meta.split("·")[0].trim();
+      item.append(t, m);
+      item.addEventListener("click", function() {
+        activeSessionId = s.id;
+        renderAll();
+      });
+      list.appendChild(item);
+    });
+    mount.appendChild(list);
+  });
+}
+
+function setUttFilter(mode) {
+  uttFilter = mode;
+  const fa = document.getElementById("fltAll");
+  const fd = document.getElementById("fltDec");
+  if (fa) fa.classList.toggle("active", mode === "all");
+  if (fd) fd.classList.toggle("active", mode === "decision");
+  renderTranscript();
+}
+
+function renderTranscript() {
+  const s = getActiveSession();
+  const vt = document.getElementById("viewText");
+  const nav = document.getElementById("timelineNav");
+  const meta = document.getElementById("docMeta");
+  if (!vt || !nav || !s) return;
+  if (meta) meta.textContent = s.meta;
+  const diar = document.getElementById("optDiar") ? document.getElementById("optDiar").checked : true;
+  const wq = (document.getElementById("uttSearch")?.value || "").trim().toLowerCase();
+  vt.replaceChildren();
+  nav.replaceChildren();
+  const rows = s.items.filter(function(it) {
+    if (uttFilter === "decision" && !it.dec) return false;
+    if (wq && !it.txt.toLowerCase().includes(wq) && !it.sp.toLowerCase().includes(wq)) return false;
+    return true;
+  });
+  if (!rows.length) {
+    const empty = document.createElement("div");
+    empty.className = "utterance";
+    empty.textContent = "Нет реплик по выбранному фильтру.";
+    vt.appendChild(empty);
+    return;
+  }
+  rows.forEach(function(it, i) {
+    const u = document.createElement("div");
+    u.className = "utterance";
+    u.id = "utt-" + i;
+    const h = document.createElement("div");
+    h.className = "utt-head";
+    const tm = document.createElement("span");
+    tm.className = "utt-time";
+    tm.textContent = it.t;
+    const sp = document.createElement("strong");
+    sp.textContent = diar ? (it.sp + " · " + it.ch) : "Общая дорожка";
+    h.append(tm, sp);
+    if (it.dec) {
+      const b = document.createElement("span");
+      b.style.cssText = "margin-left:auto;font-size:11px;padding:1px 6px;border-radius:4px;background:var(--accent-soft,rgba(59,130,246,.15));";
+      b.textContent = "★ Решение";
+      h.appendChild(b);
+    }
+    const tx = document.createElement("div");
+    tx.className = "utt-text";
+    tx.textContent = it.txt;
+    u.append(h, tx);
+    vt.appendChild(u);
+
+    const li = document.createElement("li");
+    li.style.cursor = "pointer";
+    li.textContent = it.t + " — " + (diar ? it.sp : "Реплика") + (it.dec ? " ★" : "");
+    li.addEventListener("click", function() { u.scrollIntoView({ behavior: "smooth", block: "nearest" }); });
+    nav.appendChild(li);
+  });
+}
+
+function renderSummary() {
+  const s = getActiveSession();
+  const vs = document.getElementById("viewSummary");
+  if (!vs || !s) return;
+  const llm = document.getElementById("optLlm")?.checked;
+  vs.replaceChildren();
+  const h = document.createElement("div");
+  h.style.fontWeight = "600";
+  h.style.marginBottom = "6px";
+  h.textContent = llm ? "Саммари (локальная LLM Qwen 2.5 7B INT4, без облака)" : "Экстрактивная сводка по ключевым решениям (без LLM)";
+  const ul = document.createElement("ul");
+  s.items.filter(function(it) { return llm || it.dec; }).forEach(function(it) {
+    const li = document.createElement("li");
+    li.textContent = "[" + it.t + "] " + it.sp + ": " + it.txt;
+    ul.appendChild(li);
+  });
+  vs.append(h, ul);
+}
+
+function switchTab(tab) {
+  const isSum = tab === "summary";
+  document.getElementById("viewText").hidden = isSum;
+  document.getElementById("viewSummary").hidden = !isSum;
+  document.querySelectorAll('[onclick^="switchTab"]').forEach(function(b) {
+    b.classList.toggle("active", b.getAttribute("onclick").includes(tab));
+  });
+  if (isSum) renderSummary(); else renderTranscript();
+}
+
+function copyResult() {
+  const s = getActiveSession();
+  if (s) showFeedback("Демо: здесь приложение скопирует расшифровку в буфер обмена.");
+}
+
+function exportResult() {
+  const s = getActiveSession();
+  if (s) showFeedback("Демо: в приложении здесь можно экспортировать текст или субтитры. Файл не создаётся.");
+}
+
+function deleteSession() {
+  if (SESSIONS.length <= 1) {
+    showFeedback("Нельзя удалить единственный сеанс в демо-режиме.");
+    return;
+  }
+  const idx = SESSIONS.findIndex(function(s) { return s.id === activeSessionId; });
+  if (idx >= 0) SESSIONS.splice(idx, 1);
+  activeSessionId = SESSIONS[0].id;
+  renderAll();
+  showFeedback("Сеанс удалён из локальной истории.");
+}
+
+function renderAll() {
+  renderHistory();
+  renderTranscript();
+  renderSummary();
+}
+
+selectSource(currentSource);
+onAppChange();
+renderAll();
+</script></body></html>

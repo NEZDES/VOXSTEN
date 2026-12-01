@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="VØXTRACE">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1e1c22"/>
+      <stop offset="1" stop-color="#141317"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1024" height="1024" rx="208" fill="url(#tile)"/>
+  <g fill="none" stroke-linecap="round">
+    <!-- audio waveform motif: seven bars of varying height through the ring -->
+    <g stroke="#C45070" stroke-width="52">
+      <path d="M363 462v100"/>
+      <path d="M415 402v220"/>
+      <path d="M467 342v340"/>
+      <path d="M512 322v380"/>
+      <path d="M557 342v340"/>
+      <path d="M609 402v220"/>
+      <path d="M661 462v100"/>
+    </g>
+    <!-- Ø ring -->
+    <circle cx="512" cy="512" r="322" stroke="#C45070" stroke-width="72"/>
+  </g>
+  <!-- diagonal that turns the ring into Ø -->
+  <path d="M262 762 762 262" stroke="#8F2445" stroke-width="76" stroke-linecap="round"/>
+</svg>

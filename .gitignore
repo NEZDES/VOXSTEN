@@ -1,0 +1,87 @@
+# Dependencies
+node_modules
+
+# Models (downloaded at runtime into OS app-data; repo keeps only README)
+/models/*
+!/models/README.md
+
+# Scratch inputs (local test audio, task notes)
+/project-input/
+
+# Marketing website is maintained separately; tracked legacy files remain tracked.
+/site/
+
+# Rust build
+/src-tauri/target/
+/src-tauri/gen/
+
+# Frontend build
+.output
+.svelte-kit
+/build
+dist/
+coverage/
+/test-results/
+/playwright-report/
+/artifacts/verification/
+/tests/fixtures/long-tones.wav
+
+# Tauri bundles (produced by `tauri build` inside target/)
+*.AppImage
+*.dmg
+*.msi
+*.nsis.zip
+
+# Logs
+*.log
+logs/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editors / IDE
+.idea/
+*.swp
+*.swo
+*~
+*.orig
+*.rej
+
+# Env
+.env
+.env.*
+!.env.example
+!.env.test
+
+# Vite
+vite.config.js.timestamp-*
+vite.config.ts.timestamp-*
+
+# Apple signing material (private keys - NEVER commit)
+/apple-cert/
+
+# Temp
+*.tmp
+*.temp
+.Temp/
+
+# Signing material and local publication-preflight reports (never commit)
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.mobileprovision
+/service-account*.json
+key.properties
+/gitleaks-report.json
+*.sarif
+
+# Native / bytecode build artifacts (never commit)
+*.so
+*.dll
+flutter_app/android/app/src/main/jniLibs/
+__pycache__/
+*.pyc
+.vscode/

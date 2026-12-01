@@ -1,0 +1,117 @@
+[package]
+name = "gigaam-desktop"
+version = "0.3.0"
+description = "VOXSTEN by NZDS/SOFTWARE: local-first speech transcription"
+authors = []
+license = "MIT"
+repository = "https://github.com/kwexz/GigaAM-Desktop"
+edition = "2024"
+rust-version = "1.90"
+default-run = "gigaam-desktop"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+name = "gigaam_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "gigaam-desktop"
+path = "src/main.rs"
+
+[[bin]]
+name = "inference-spike"
+path = "src/bin/inference_spike.rs"
+required-features = ["inference-spike"]
+
+[[bin]]
+name = "gigaam-server"
+path = "src/bin/gigaam_server.rs"
+
+[features]
+default = ["tauri-shell", "record-shortcut"]
+tauri-shell = [
+    "dep:tauri",
+    "dep:tauri-plugin-dialog",
+    "dep:tauri-plugin-fs",
+    "dep:tauri-plugin-opener",
+    "dep:tauri-plugin-single-instance",
+    "dep:tauri-build",
+]
+record-shortcut = ["dep:tauri-plugin-global-shortcut"]
+flutter-bridge = []
+inference-spike = []
+
+[build-dependencies]
+tauri-build = { version = "2.7.1", features = [], optional = true }
+
+[dependencies]
+anyhow = "1.0"
+base64 = "0.22"
+dirs = "7"
+rand = "0.9"
+url = "2"
+axum = { version = "0.8", features = ["multipart", "ws"] }
+futures-util = "0.3"
+tokio = { version = "1", features = ["fs", "io-util", "net", "rt-multi-thread", "signal", "sync"] }
+tower = { version = "0.5", features = ["util"] }
+flac-codec = "1.3.3"
+half = "2.7"
+hound = "3.5"
+libloading = "0.9"
+ndarray = "0.17"
+rubato = "0.16"
+rusqlite = { version = "0.37", features = ["bundled"] }
+rustfft = "6.4"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+shine-rs = "0.1.5"
+symphonia = { version = "0.6.1", features = ["all"] }
+sysinfo = "0.37"
+tauri = { version = "2.12.1", features = ["protocol-asset", "tray-icon"], optional = true }
+tauri-plugin-dialog = { version = "2.6.0", optional = true }
+tauri-plugin-fs = { version = "2.4.5", optional = true }
+tauri-plugin-opener = { version = "2.5.2", optional = true }
+tauri-plugin-single-instance = { version = "2.3.4", optional = true }
+opus-pure = "0.2.2"
+webm-iterable = "0.7.1"
+
+# Desktop targets keep the DirectML/CUDA ONNX Runtime distribution, the platform
+# keyring backends and native-tls. These three crates are the only ones whose
+# feature set must differ on Android, so they are split per target instead of
+# being configured globally.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
+ort = { version = "2.0.0-rc.13", default-features = false, features = ["std", "ndarray", "tracing", "download-binaries", "tls-rustls", "copy-dylibs", "api-27", "directml", "cuda", "lax-feature-matching", "preload-dylibs"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "native-tls", "form", "multipart", "json"] }
+
+# Android arm64 CPU runtime (build with `--no-default-features --features flutter-bridge`):
+# * The Android staging script supplies the official shared runtime matching api-27.
+# * reqwest keeps TLS via rustls; native-tls needs OpenSSL, which Android does not ship.
+# * keyring has no feature for Android and falls back to its in-crate mock backend.
+[target.'cfg(target_os = "android")'.dependencies]
+keyring = { version = "3", default-features = false }
+ort = { version = "2.0.0-rc.13", default-features = false, features = ["std", "ndarray", "tracing", "api-27"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls", "form", "multipart", "json"] }
+
+[target."cfg(windows)".dependencies]
+tauri-plugin-global-shortcut = { version = "=2.4.1", optional = true }
+wasapi = { path = "../vendor/wasapi" }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+screencapturekit = { version = "11.0.0", features = ["macos_15_0"] }
