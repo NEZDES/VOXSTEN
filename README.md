@@ -1,105 +1,126 @@
 # VØXSTEN
 
-**Sound into substance.** Local-first speech recognition, transcription and audio intelligence.
+![VØXSTEN by NZDS/SOFTWARE. Sound into substance. A graphite Ø with a burgundy waveform.](docs/showcase/hero.jpg)
 
-[Русский](README.ru.md) · [Quick start](docs/VOXSTEN.md) · [Third-party notices](docs/THIRD_PARTY_NOTICES.md)
+**Offline speech-to-text for Windows, built for Russian audio.** VØXSTEN (VOXSTEN) is an open-source desktop app that turns meetings, interviews, voice messages, and video into editable, timestamped transcripts. Record a microphone, a Windows application, or system audio, or import an existing file.
 
-VØXSTEN by NZDS/SOFTWARE turns voice messages, recordings and meetings into editable text. The current candidate is a Flutter client over the Rust core: the Windows x64 app keeps the full local workspace, and the Android arm64 app is an import-only companion. The default native Russian recognition path works offline after the one-time model download; no account, Python, Docker or API key is required.
+Transcription runs on your PC after a one-time model download. Start on CPU or use GPU-accelerated ASR through DirectML or NVIDIA CUDA on supported hardware. The local workflow needs no account, API key, Python, or Docker.
 
-The Windows x64 desktop is the Tauri shell (Svelte frontend plus the `tauri-shell` Cargo feature); it is built as an NSIS installer and a portable ZIP (see the Windows desktop build below). The Flutter `flutter_app` runner provides the Android companion and a Windows preview.
+**[Download Windows x64 installer](https://github.com/NEZDES/VOXSTEN/releases/download/v0.3.1/voxsten-0.3.1-windows-x64-setup.exe)** · [Portable ZIP](https://github.com/NEZDES/VOXSTEN/releases/download/v0.3.1/voxsten-0.3.1-windows-x64-portable.zip) · [Release notes](https://github.com/NEZDES/VOXSTEN/releases/tag/v0.3.1) · [Русский](README.ru.md)
 
-## Start here
+[Quick start](#quick-start) · [Screenshots](#screenshots) · [Models and acceleration](#models-and-acceleration) · [FAQ](#faq) · [Build from source](#build-from-source)
 
-1. For the Windows x64 Preview ZIP, extract the **whole** archive, keep the DLLs beside the executable, and run `start-preview.cmd`. Preview uses an isolated profile and is not a production installer.
-2. On the main screen, download the basic recognition model if prompted. The download is explicit; optional models and runtimes are separate.
-3. Choose a microphone, a Windows application, computer sound, or a file. Start recording or open the file; dropping a supported audio/video file into the window also works.
-4. Open the resulting transcript to copy, edit, play a timestamp or export to TXT, SRT, WebVTT or JSON.
+## What is VØXSTEN?
 
-Android arm64 is an early, import-only candidate. It implements system-picker and share-intent intake and is designed to transcribe locally with the same Rust core. The end-to-end workflow is not yet verified on a physical device. Microphone recording and Windows desktop integrations are not available in this candidate. CI builds an unsigned APK for QA; it is not an installable release.
+VØXSTEN by **NZDS/SOFTWARE** puts capture, local transcription, playback, editing, and export in one Windows workspace. The default engine is GigaAM v3 E2E CTC, a Russian speech recognition model with built-in punctuation. The published v0.3.1 build uses a Tauri/Svelte desktop interface and a Rust core.
 
-## When you need more
+## Who is it for?
 
-- **History:** searchable recordings and folders, playback, speaker labels, segment editing, retry and export.
-- **Compare:** run installed models on the same saved audio, read the variants, and export the preferred text separately. Error rates need a reference; size and precision by themselves do not measure accuracy.
-- **Settings:** recognition profiles, model/device management, capture and hotkey preferences, speaker diarization and optional text processing/integrations. [Known limitations and privacy](docs/VOXSTEN.md).
+Russian-speaking teams, journalists, researchers, creators, and students who regularly turn recordings into notes, quotes, or subtitles. It also fits developers evaluating speech models on their own recordings and Windows hardware.
 
-For the local desktop recognition path, recordings and transcripts stay on the computer. External ASR sends audio to the configured server; remote text processing sends the transcript and prompt to the selected endpoint. Optional Google Drive backup is a separate action. Web mode is [experimental](docs/WEB_CURRENT_SUPPORT.md), is served by the legacy server crate, and is not an offline substitute for the desktop app.
+## Why use it?
 
-## Data and existing installs
+- **Capture what you need.** Record a microphone, the system mix, or the process tree of an application. Import common audio and video files, including WAV, MP3, OGG/Opus, FLAC, M4A, MP4, MKV, and WebM.
+- **Review in context.** Find recordings in searchable history, play audio from a timestamp, edit segments, and export plain text, Markdown, SRT, WebVTT, or JSON.
+- **Choose how inference runs.** Use CPU, choose automatic GPU selection with CPU fallback, or require GPU execution. Compare installed models on the same saved audio and keep the original transcript intact.
+- **Keep the default workflow local.** Optional speaker diarization can label speaker changes. Summaries and proofreading have their own settings and results, with local and configurable remote processing options.
 
-VØXSTEN (`software.nzds.voxsten`) does not replace GigaAM Desktop, access its credentials or write into its library. To copy history and managed audio from GigaAM Desktop, use the explicit, read-only import in Settings with an empty destination library. If a new profile has not been created yet but the predecessor profile (`com.voxtrace.desktop`) exists, VØXSTEN uses it in place. It does not copy or merge the two. Close the predecessor before launching VØXSTEN and keep the existing profile and keyring entries. See [quick start and identity](docs/VOXSTEN.md).
+## Use cases
 
-## Build
+| Recording | What to do in VØXSTEN |
+| --- | --- |
+| Team meeting | Capture the meeting app, then jump back to a timestamp to verify the wording of a decision. |
+| Interview or podcast | Import the recording, edit segments against playback, and export quotes or an SRT subtitle draft. |
+| Lecture or webinar | Transcribe archived audio or video and export notes as Markdown. |
+| Voice message or memo | Drop in an audio file and copy the transcript into your notes. |
+| ASR evaluation | Compare INT8 and FP32 on the same audio. Supply a reference transcript to calculate WER and CER. |
 
-### Windows desktop (Tauri shell)
+## Quick start
 
-The shipped Windows x64 desktop is the Tauri shell (Svelte frontend + `tauri-shell`). From the repository root:
+1. Run the [Windows x64 installer](https://github.com/NEZDES/VOXSTEN/releases/download/v0.3.1/voxsten-0.3.1-windows-x64-setup.exe), or extract the [portable ZIP](https://github.com/NEZDES/VOXSTEN/releases/download/v0.3.1/voxsten-0.3.1-windows-x64-portable.zip) in full and launch `voxsten.exe` with its neighboring DLLs intact.
+2. On **Home**, download the standard Russian model when prompted. The initial download is approximately **227 MB**. The built-in recognition path works offline once the model is installed.
+3. Drop an audio/video file into the app, or select **Microphone**, **Application**, or **System audio** and record. Application capture follows a process tree. A browser process can include multiple tabs.
+4. Open **History**, select the recording, and review the transcript against playback. Edit, copy, or export it.
 
-```sh
-npm ci
-npm run tauri build                          # Svelte + Rust release; NSIS installer under src-tauri/target/release/bundle/nsis
-python scripts/package-voxsten-windows.py    # portable ZIP + SHA256SUMS into dist/voxsten
-```
+### System requirements
 
-The Flutter runner described below provides the Android companion and a Windows preview; it is not the desktop installer path.
+| Component | Requirement |
+| --- | --- |
+| Operating system | Windows x64. Windows 11 x64 is the documented verification platform. |
+| Desktop runtime | Microsoft Edge WebView2 Runtime. |
+| Basic transcription | CPU and disk space for the app, the selected model, and your recordings. The default model download also requires an internet connection during setup. |
+| GPU acceleration | Optional. DirectML requires a compatible DirectX 12 GPU and driver. CUDA requires a compatible NVIDIA GPU and driver, CUDA 13 runtime libraries, and cuDNN 9. |
 
-Prerequisites: a Flutter release whose bundled Dart is 3.10.7 or newer (CI pins Flutter 3.38.8, satisfying the `^3.10.7` constraint in `flutter_app/pubspec.yaml`); Rust 1.99.0 as pinned in `rust-toolchain.toml`; and, for Windows, the Visual Studio C++ Build Tools plus the CMake/Ninja toolchain Flutter's Windows runner uses.
+[SHA-256 checksums](https://github.com/NEZDES/VOXSTEN/releases/download/v0.3.1/SHA256SUMS.txt) · [First-run and data migration guide](docs/VOXSTEN.md)
 
-Windows x64, from the repository root:
+## Screenshots
 
-```sh
-cargo build --locked --manifest-path src-tauri/Cargo.toml --release --lib --no-default-features --features flutter-bridge
-cd flutter_app
-flutter pub get
-flutter analyze --no-pub
-flutter test --no-pub
-flutter build windows --release
-```
+![VØXSTEN v0.3.1 Home showing microphone, application, system audio, and file capture options.](docs/showcase/01-home.png)
 
-`--no-default-features --features flutter-bridge` builds the bridge library without the Tauri shell. `flutter build windows` copies `src-tauri/target/release/gigaam_desktop_lib.dll` into the runner when it exists, so build the Rust library first. An unsigned portable ZIP without model weights can then be produced from the built runner:
+*Home. Choose an input or drop in a recording.*
 
-```sh
-python scripts/package_voxsten_flutter.py \
-  --runner flutter_app/build/windows/x64/runner/Release \
-  --rust-release src-tauri/target/release \
-  --output dist --version 0.3.1 \
-  --license LICENSE --notices docs/THIRD_PARTY_NOTICES.md
-```
+![VØXSTEN History showing an editable Russian meeting transcript, segment timestamps, and playback controls.](docs/showcase/02-transcription.png)
 
-That ZIP is a **preview** package, not a distributable product. The packager always adds `README-PREVIEW.md` and `start-preview.cmd`, and the packaged core refuses to start unless `VOXSTEN_PROFILE_BASE` names an isolated directory and `VOXSTEN_TEST_KEYRING=1` is set. `MANIFEST.json` inside the archive records the unsigned, weight-free, installer-free state. No installer is built unless `--installer` is passed, nothing is signed, and `docs/README-RELEASE.md` is a legacy non-preview note that is deliberately not bundled.
+*Transcript review. Revisit the audio from a segment timestamp and edit the text in place.*
 
-Android arm64, on a Windows host with the Android SDK and NDK r28c plus `rustup target add aarch64-linux-android`:
+![VØXSTEN Compare showing a Russian meeting transcript produced by GigaAM v3 E2E CTC in INT8 and FP32.](docs/showcase/04-comparison.png)
+
+*Model comparison. Read the results side by side for the same recording.*
+
+[All seven screenshots with captions](docs/showcase/README.md) · Captured in the Windows v0.3.1 app with demo data.
+
+## Models and acceleration
+
+| Recognition option | When to use it |
+| --- | --- |
+| **GigaAM v3 E2E CTC INT8** | Default Russian speech recognition with punctuation. Start here for everyday transcription. |
+| **GigaAM v3 E2E CTC FP32** | Optional full-precision version for comparison. It uses more memory. Measure differences on your own audio. |
+| **GigaAM v3 CTC INT8 / FP32** | Optional Russian CTC variants for comparison without built-in punctuation. |
+| **GigaAM Multilingual CTC INT8** | Optional compact and large models for mixed-language recordings. Validate language coverage and output quality on your material. |
+| **GigaAM v3 RNNT / E2E RNNT FP32** | Optional Russian model variants that use the separately configured ONNX ASR sidecar. The E2E model includes punctuation. |
+
+For **CUDA transcription**, open **Settings → Advanced → Recognition**, choose **NVIDIA CUDA**, and run the CUDA check. **DirectML** is the other native Windows GPU backend. Choose **GPU only** if you need the job to fail when the selected GPU path is unavailable. The release notes record verified CUDA/CPU CTC and RNNT-sidecar paths. Performance depends on the hardware, runtime, model, and recording.
+
+[Model artifacts and offline setup](docs/MODEL.md) · [Earlier RTX 2060 measurements](docs/BENCHMARKS-0.3.0-RTX2060.md)
+
+## How it compares
+
+| If your workflow starts with… | Where VØXSTEN fits |
+| --- | --- |
+| A hosted transcription service | On-device recognition after model setup, with local audio and transcript history. Hosted collaboration and centralized administration are different workflows. |
+| A speech recognition CLI or SDK | A desktop workflow for capturing, finding, reviewing, and exporting recordings. A CLI or SDK fits scripting and embedding. |
+| A general-purpose multilingual transcriber | Russian-first defaults, capture controls for Windows, and model comparison on your own recordings. Try the optional multilingual models if mixed-language audio is central to your work. |
+
+## FAQ
+
+**Does VØXSTEN work offline?** Yes. Install the selected local model while online. Local recording, recognition, playback, editing, and export then work offline. If you choose external ASR, audio goes to that server. Remote text processing sends the transcript and prompt to the configured endpoint. Google Drive backup is optional and separate from recognition.
+
+**Do I need an NVIDIA GPU?** No. CPU transcription works without CUDA. DirectML is also available on compatible Windows hardware.
+
+**Does it support Russian speech and punctuation?** Yes. The default GigaAM v3 E2E CTC model is designed for Russian and adds punctuation. Review names, specialist terms, noisy audio, and mixed-language speech against the recording.
+
+**Can I make subtitles or identify speakers?** Export timed text as SRT or WebVTT. Optional diarization detects speaker changes and labels segments. You can edit those labels manually.
+
+**Can I import an existing GigaAM Desktop library?** Yes. Close GigaAM Desktop and start the explicit read-only import from Settings with an empty VØXSTEN library. The [migration guide](docs/VOXSTEN.md) covers existing profiles and what gets copied.
+
+**Which platforms can I download today?** The v0.3.1 release publishes Windows x64 only. Flutter builds for Windows and Android arm64 are development previews. The repository also documents an [experimental web mode](docs/WEB_CURRENT_SUPPORT.md).
+
+## Build from source
+
+On Windows, install Git, Node.js/npm, the Rust toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml), Visual Studio C++ Build Tools, and WebView2. Python 3 is used by the packaging command.
 
 ```powershell
-pwsh -NoProfile -File scripts/build_voxsten_android.ps1
-cd flutter_app
-flutter pub get
-flutter build apk --release --target-platform android-arm64
+git clone https://github.com/NEZDES/VOXSTEN.git
+cd VOXSTEN
+npm ci
+npm run tauri build
+python scripts/package-voxsten-windows.py
 ```
 
-The staging script builds the Android bridge, verifies the 16 KiB ELF page alignment and the `voxsten_service_create_android` symbol, then stages `libgigaam_desktop_lib.so` and `libc++_shared.so` under `flutter_app/android/app/src/main/jniLibs/arm64-v8a`. A Gradle gate refuses any release build that is not exactly `android-arm64` or that lacks those libraries, so a Flutter-only APK/AAB cannot be produced by accident. Release signing stays unconfigured unless a local, git-ignored `android/key.properties` supplies real keys; CI builds are unsigned.
+The build produces a Tauri executable and installer bundles. The packager assembles the Windows distribution files and checksums under `dist/voxsten`. See [Windows build and development previews](docs/BUILD.md) for Flutter, Android, and CI details.
 
-## CI and packages
+## Project and license
 
-`.github/workflows/build.yml` runs on every push and pull request with read-only repository permissions:
+[Changelog](CHANGELOG.md) · [Releases](https://github.com/NEZDES/VOXSTEN/releases) · [Report an issue](https://github.com/NEZDES/VOXSTEN/issues) · [Security policy](SECURITY.md)
 
-- Flutter static analysis and widget/unit tests on Ubuntu. The golden-image baselines render Windows system fonts and skip on other hosts by design.
-- The Rust bridge unit suite, the Android staging-script behaviour suite and an unsigned `flutter build windows --release` runner build on Windows, all against the `flutter-bridge` build shape. The Windows bundle is discarded: it is neither signed nor uploaded.
-- An unsigned Android arm64 release build that goes through the staging script, so the Gradle native-readiness gate is exercised.
-- A hygiene job that parses both workflows and rejects tag-pinned actions, write permissions, secrets, `pull_request_target`, `workflow_run`, self-hosted runners and non-manual release triggers.
-
-CI is a source check, not a shipping pipeline: it downloads no model weights, needs no credentials, signing keys or devices, and publishes nothing. Its only artifact is a short-lived unsigned QA APK. Every third-party action is pinned to a full commit SHA with its version in a trailing comment, and the hygiene job fails on anything else. The offline consumer package is separate: the portable ZIP gains the pinned essential model files only when a caller explicitly passes `--essential-model-dir`, and each staged file must match the byte count and SHA-256 pinned in `src-tauri/src/model_manager.rs`.
-
-`.github/workflows/release.yml` is manual QA packaging, not a release. It publishes nothing, signs nothing, stages no weights, builds no installer and stays skipped unless the repository variable `VOXSTEN_QA_PACKAGE` is set to `true`. Its artifact is named `qa-windows-x64-preview-unsigned`, and a gate re-reads `MANIFEST.json` from the finished ZIP and fails unless it declares the build unsigned, weight-free, installer-free, and dependent on an isolated profile plus the test keyring. Treat the ZIP as a local preview QA build only.
-
-Neither workflow requests elevated privileges, an auto-update feed, a hosted signing service or repository write access. No release beyond these QA artifacts is configured.
-
-## Not verified here
-
-Nothing in this repository establishes a public release. Signing and notarization are not configured; no installer, uninstall or upgrade path has been exercised on clean machines; microphone capture, the Android share flow, device installation and performance have not been validated on physical hardware; accuracy claims are limited to the benchmarks in `docs/`. Redistribution rights for the bundled runtimes and model weights have not been independently established.
-
-## License and attribution
-
-**VØXSTEN is an independent fork of GigaAM Desktop, originally developed by kwexz.** [Upstream source](https://github.com/kwexz/GigaAM-Desktop). GigaAM is a supported engine, not the product name. The original [MIT license](LICENSE) and copyright notices are preserved; models and distributed runtimes have their own terms. See [third-party notices](docs/THIRD_PARTY_NOTICES.md).
-
-VØXSTEN is maintained by NZDS/SOFTWARE. Check naming and redistribution rights for the bundled runtimes and model weights before any public distribution; a local or CI build implies neither.
+VØXSTEN is maintained by **NZDS/SOFTWARE** and is an independent fork of [GigaAM Desktop](https://github.com/kwexz/GigaAM-Desktop), originally developed by **kwexz**. The original [MIT license](LICENSE) and copyright notice are preserved. Models and runtimes have their own terms, documented in [Third-party notices](docs/THIRD_PARTY_NOTICES.md).
