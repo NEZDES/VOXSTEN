@@ -5,7 +5,24 @@ use rand::RngCore;
 use sha2::{Digest, Sha256};
 use serde::Deserialize;
 
-pub const CLIENT_ID: &str = "591054714419-laosoks26n377qioh8pfr0dirhamocsq.apps.googleusercontent.com";
+/// Google OAuth `client_id` is supplied at build time through the
+/// `VOXSTEN_GOOGLE_CLIENT_ID` environment variable, not committed to source.
+/// Desktop/installed-app client IDs are public by Google's design, but builds
+/// without the variable get an empty ID and treat Google Drive as disabled:
+/// `configured()` is false, `connected()` reports false, and OAuth/refresh
+/// entry points return a clear error instead of failing unpredictably.
+pub const CLIENT_ID: &str = match option_env!("VOXSTEN_GOOGLE_CLIENT_ID") {
+    Some(v) => v,
+    None => "",
+};
+
+/// True when a Google OAuth client ID was provided at build time.
+pub fn configured() -> bool {
+    !CLIENT_ID.is_empty()
+}
+
+const NOT_CONFIGURED_ERROR: &str =
+    "Google Drive is not configured in this build (set VOXSTEN_GOOGLE_CLIENT_ID at build time)";
 const SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
 // Desktop credential downloaded by the owner; never read Web credentials
 // or expose this file through IPC/logging. Test-keyring mode must not read the
@@ -26,6 +43,9 @@ fn resolve_client_secret(in_memory: bool, env_secret: Option<String>, appdata: O
 }
 
 fn client_secret() -> Option<String> {
+    if !configured() {
+        return None;
+    }
     if crate::secret_store::using_test_keyring() {
         return None;
     }
@@ -85,10 +105,16 @@ const DRIVE_KEYRING_SERVICE: &str = "com.voxtrace.desktop";
 const DRIVE_KEYRING_ACCOUNT: &str = "google-drive-refresh-token";
 
 pub fn connected() -> bool {
+    if !configured() {
+        return false;
+    }
     crate::secret_store::has(DRIVE_KEYRING_SERVICE, DRIVE_KEYRING_ACCOUNT)
 }
 
 fn access_token(client: &reqwest::blocking::Client) -> Result<String,String> {
+    if !configured() {
+        return Err(NOT_CONFIGURED_ERROR.into());
+    }
     let refresh = crate::secret_store::get(DRIVE_KEYRING_SERVICE, DRIVE_KEYRING_ACCOUNT)
         .map_err(|_| "Credential store unavailable".to_owned())?
         .filter(|v| !v.trim().is_empty())
@@ -374,6 +400,9 @@ pub fn validate_merge_selection(original:&str,parents:&[String],branches:&[Snaps
 }
 
 pub fn connect(open: impl FnOnce(String) -> Result<(),String>) -> Result<(),String> {
+    if !configured() {
+        return Err(NOT_CONFIGURED_ERROR.into());
+    }
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|_| "Could not open local callback")?;
     listener.set_nonblocking(true).map_err(|_| "Callback setup failed")?;
     let redirect = format!("http://127.0.0.1:{}/callback", listener.local_addr().map_err(|_| "Callback address unavailable")?.port());
@@ -453,6 +482,17 @@ pub fn disconnect() -> Result<(),String> {
         )
         .unwrap();
         path
+    }
+
+    #[test]
+    fn configured_reflects_build_time_client_id_without_panicking() {
+        // configured() mirrors the build-time constant; it must not panic
+        // whether or not VOXSTEN_GOOGLE_CLIENT_ID was set at build time.
+        // No env mutation here, so parallel tests stay isolated.
+        assert_eq!(super::configured(), !super::CLIENT_ID.is_empty());
+        if super::CLIENT_ID.is_empty() {
+            assert!(!super::configured());
+        }
     }
 
     #[test]

@@ -586,6 +586,7 @@ struct WorkstationRuntime {
     external_stt: Arc<Mutex<external_asr::ExternalSttConfig>>,
     last_run: Arc<Mutex<Option<(String, String, String, Option<String>)>>>,
     shared_processor: Arc<Mutex<Option<NativeFileProcessor>>>,
+    shared_processor_gen: Arc<AtomicU64>,
 }
 
 fn is_external_network_allowed(app: &tauri::AppHandle, target_url: Option<&str>) -> bool {
@@ -604,9 +605,9 @@ fn is_external_network_allowed(app: &tauri::AppHandle, target_url: Option<&str>)
 
 fn unload_asr_resources(app: &tauri::AppHandle) {
     if let Some(runtime) = app.try_state::<WorkstationRuntime>() {
-        if let Ok(mut guard) = runtime.shared_processor.lock() {
-            *guard = None;
-        }
+        runtime.shared_processor_gen.fetch_add(1, Ordering::AcqRel);
+        let mut guard = runtime.shared_processor.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
     }
     sidecar_asr::unload_sidecar();
 }
@@ -1340,7 +1341,12 @@ impl FileProcessor for NativeQueueProcessor {
 
         // Native ORT CTC path
         sidecar_asr::unload_sidecar();
-        let mut proc_slot = self.runtime.shared_processor.lock().unwrap();
+        let gen_snapshot = self.runtime.shared_processor_gen.load(Ordering::Acquire);
+        let mut proc_slot = self
+            .runtime
+            .shared_processor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let needs_reload = proc_slot.is_none()
             || self.loaded_config.as_ref() != Some(&(variant, device_config.clone()));
         if needs_reload {
@@ -1357,10 +1363,11 @@ impl FileProcessor for NativeQueueProcessor {
             *proc_slot = Some(loaded);
             self.loaded_config = Some((variant, device_config));
         }
-        let processor = proc_slot.as_mut().expect("queue model loaded above");
+        let mut processor = proc_slot.take().expect("queue model loaded above");
+        drop(proc_slot);
         processor.set_phrase_recognition(self.phrase_recognition);
         processor.set_punctuation_mode(settings.punctuation);
-        let duration = processor.process(job, set_total, emit, is_cancelled)?;
+        let process_result = processor.process(job, set_total, emit, is_cancelled);
         if let Some(tel) = processor.take_last_telemetry() {
             *self.runtime.last_run.lock().unwrap() = Some((
                 tel.backend.clone(),
@@ -1374,7 +1381,17 @@ impl FileProcessor for NativeQueueProcessor {
                 }
             }
         }
-        drop(proc_slot);
+        {
+            let mut slot = self
+                .runtime
+                .shared_processor
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if gen_snapshot == self.runtime.shared_processor_gen.load(Ordering::Acquire) {
+                *slot = Some(processor);
+            }
+        }
+        let duration = process_result?;
         maybe_auto_copy_and_notify(&self.app, &self.store, &job.id, &settings);
         Ok(duration)
     }
@@ -1440,9 +1457,32 @@ fn start_worker(
                 match outcome {
                     Ok(Ok(true)) => {},
                     Ok(Ok(false)) | Ok(Err(_)) => break,
-                    Err(_) => {
-                        let _ = store.lock().unwrap().recover_interrupted(now_ms());
-                        *runtime.shared_processor.lock().unwrap() = None;
+                    Err(panic) => {
+                        let message = if let Some(text) = panic.downcast_ref::<&str>() {
+                            (*text).to_string()
+                        } else if let Some(text) = panic.downcast_ref::<String>() {
+                            text.clone()
+                        } else {
+                            "unknown panic payload".to_string()
+                        };
+                        let store_poisoned = store.is_poisoned();
+                        eprintln!(
+                            "queue worker panic recovered: {message} (store_poisoned={store_poisoned})"
+                        );
+                        {
+                            let mut guard = store.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Err(error) = guard.recover_interrupted(now_ms()) {
+                                eprintln!("queue recover_interrupted failed: {error}");
+                            }
+                        }
+                        {
+                            let mut slot = runtime
+                                .shared_processor
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            *slot = None;
+                        }
+                        runtime.shared_processor_gen.fetch_add(1, Ordering::AcqRel);
                         processor.loaded_config = None;
                     }
                 }
@@ -1450,6 +1490,13 @@ fn start_worker(
         }
     });
     WorkerHandle(sender)
+}
+
+#[tauri::command]
+fn allow_audio_asset(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    app.asset_protocol_scope()
+        .allow_file(path.as_str())
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -2106,14 +2153,27 @@ fn start_live(
             {
                 break;
             }
-            let (microphone, system, mic_base, system_base) = {
+            let (mic_tail, sys_tail, mic_from, sys_from, mic_empty, sys_empty) = {
                 let capture = capture.lock().unwrap();
-                (
-                    capture.microphone.clone(),
-                    capture.system.clone(),
-                    capture.microphone_base_sample,
-                    capture.system_base_sample,
-                )
+                let mic_end = capture.microphone_base_sample + capture.microphone.len();
+                let sys_end = capture.system_base_sample + capture.system.len();
+                let mic_from = mic_scanner
+                    .fed_input()
+                    .max(capture.microphone_base_sample)
+                    .min(mic_end);
+                let sys_from = system_scanner
+                    .fed_input()
+                    .max(capture.system_base_sample)
+                    .min(sys_end);
+                let mic_tail = capture.microphone
+                    [mic_from - capture.microphone_base_sample..]
+                    .to_vec();
+                let sys_tail = capture.system
+                    [sys_from - capture.system_base_sample..]
+                    .to_vec();
+                let mic_empty = capture.microphone.is_empty();
+                let sys_empty = capture.system.is_empty();
+                (mic_tail, sys_tail, mic_from, sys_from, mic_empty, sys_empty)
             };
             if last_stats.elapsed() > std::time::Duration::from_secs(10) {
                 last_stats = std::time::Instant::now();
@@ -2148,11 +2208,11 @@ fn start_live(
                     capture.gap_resyncs
                 ));
             }
-            if let Err(error) = mic_scanner.push(&microphone, mic_base) {
+            if let Err(error) = mic_scanner.push(&mic_tail, mic_from) {
                 *live_error.lock().unwrap() = Some(error.to_string());
                 return;
             }
-            if let Err(error) = system_scanner.push(&system, system_base) {
+            if let Err(error) = system_scanner.push(&sys_tail, sys_from) {
                 *live_error.lock().unwrap() = Some(error.to_string());
                 return;
             }
@@ -2183,8 +2243,8 @@ fn start_live(
                     &mut system_quiet,
                 ),
             ] {
-                if (track == domain::SourceTrack::Microphone && microphone.is_empty())
-                    || (track == domain::SourceTrack::System && system.is_empty())
+                if (track == domain::SourceTrack::Microphone && mic_empty)
+                    || (track == domain::SourceTrack::System && sys_empty)
                 {
                     continue;
                 }
@@ -2680,6 +2740,7 @@ pub fn run() {
                 external_stt: Arc::new(Mutex::new(ext_cfg)),
                 last_run: Arc::new(Mutex::new(None)),
                 shared_processor: Arc::new(Mutex::new(None)),
+                shared_processor_gen: Arc::new(AtomicU64::new(0)),
             };
 
             let store = Arc::new(Mutex::new(store));
@@ -2796,6 +2857,7 @@ pub fn run() {
             installed_diarization_model,
             list_queue,
             list_history,
+            allow_audio_asset,
             search_history,
             get_segments,
             cancel_transcription,

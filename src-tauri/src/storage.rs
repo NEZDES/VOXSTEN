@@ -260,6 +260,11 @@ impl Store {
 
     pub fn open(path: impl AsRef<Path>) -> rusqlite::Result<Self> {
         let connection = Connection::open(path)?;
+        // Give concurrent writers room to wait instead of failing immediately
+        // with SQLITE_BUSY, and switch the on-disk store to WAL before the
+        // migrations touch it.
+        connection.busy_timeout(std::time::Duration::from_secs(5))?;
+        connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
         let mut store = Self { connection };
         store.migrate()?;
         Ok(store)
@@ -267,6 +272,9 @@ impl Store {
 
     pub fn memory() -> rusqlite::Result<Self> {
         let connection = Connection::open_in_memory()?;
+        // WAL does not apply to an in-memory database, but the busy timeout is
+        // still useful while a second connection shares the same handle.
+        connection.busy_timeout(std::time::Duration::from_secs(5))?;
         let mut store = Self { connection };
         store.migrate()?;
         Ok(store)
@@ -1643,5 +1651,98 @@ mod tests {
             .unwrap();
         store.delete_history("tx").unwrap();
         assert!(store.segments("tx").unwrap().is_empty());
+    }
+
+    fn temp_db_path(label: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "gigaam-{}-{}-{}.sqlite",
+            label,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    fn remove_db_files(path: &std::path::Path) {
+        for suffix in ["", "-wal", "-shm"] {
+            let mut candidate = path.as_os_str().to_owned();
+            candidate.push(suffix);
+            let _ = std::fs::remove_file(std::path::PathBuf::from(candidate));
+        }
+    }
+
+    #[test]
+    fn file_store_enables_write_ahead_logging() {
+        let path = temp_db_path("wal");
+        let store = super::Store::open(&path).unwrap();
+        let mode: String = store
+            .connection
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode.to_ascii_lowercase(), "wal");
+        drop(store);
+        remove_db_files(&path);
+    }
+
+    #[test]
+    fn second_connection_write_waits_for_busy_lock_instead_of_failing() {
+        use std::sync::mpsc;
+        let path = temp_db_path("busy");
+        // Create the schema on both connections before any lock is taken so the
+        // contended write is the INSERT itself, not migration DDL.
+        let mut holder_store = super::Store::open(&path).unwrap();
+        let mut waiter_store = super::Store::open(&path).unwrap();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let transaction = holder_store
+                .connection
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .unwrap();
+            // Writing takes the reserved write lock in WAL mode right away.
+            transaction
+                .execute(
+                    "INSERT INTO recording_folders(id,parent_id,name,position) VALUES('lock-holder',NULL,'Lock',0)",
+                    [],
+                )
+                .unwrap();
+            ready_tx.send(()).unwrap();
+            // Hold the write lock long enough that a writer without a busy
+            // timeout would hit SQLITE_BUSY instead of waiting.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            transaction.commit().unwrap();
+        });
+        ready_rx.recv().unwrap();
+        // The waiter contends for the same write lock; busy_timeout lets it wait
+        // for the holder to commit rather than failing immediately with BUSY.
+        let started = std::time::Instant::now();
+        let result =
+            waiter_store.enqueue_batch(&[transcription("waiter", TranscriptionStatus::Queued)]);
+        let waited = started.elapsed();
+        holder.join().unwrap();
+        result.unwrap();
+        // If the write returned instantly the busy handler never engaged; the
+        // holder holds the lock for ~300ms, so a successful write must have
+        // waited for it to be released.
+        assert!(
+            waited >= std::time::Duration::from_millis(100),
+            "second writer returned after {waited:?} without waiting for the busy lock"
+        );
+        assert_eq!(
+            waiter_store.get("waiter").unwrap().unwrap().status,
+            TranscriptionStatus::Queued
+        );
+        assert_eq!(
+            waiter_store
+                .list_folders()
+                .unwrap()
+                .iter()
+                .filter(|folder| folder.0 == "lock-holder")
+                .count(),
+            1
+        );
+        drop(waiter_store);
+        remove_db_files(&path);
     }
 }

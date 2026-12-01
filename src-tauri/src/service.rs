@@ -137,6 +137,7 @@ struct ServiceRuntime {
     external_stt: Arc<Mutex<external_asr::ExternalSttConfig>>,
     last_run: Arc<Mutex<Option<(String, String, String, Option<String>)>>>,
     shared_processor: Arc<Mutex<Option<NativeFileProcessor>>>,
+    shared_processor_gen: Arc<AtomicU64>,
 }
 
 impl ServiceRuntime {
@@ -156,9 +157,9 @@ impl ServiceRuntime {
     }
 
     fn unload_asr_resources(&self) {
-        if let Ok(mut guard) = self.shared_processor.lock() {
-            *guard = None;
-        }
+        self.shared_processor_gen.fetch_add(1, Ordering::AcqRel);
+        let mut guard = self.shared_processor.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
         sidecar_asr::unload_sidecar();
     }
 }
@@ -426,6 +427,7 @@ impl VoxstenService {
             external_stt: Arc::new(Mutex::new(ext_cfg)),
             last_run: Arc::new(Mutex::new(None)),
             shared_processor: Arc::new(Mutex::new(None)),
+            shared_processor_gen: Arc::new(AtomicU64::new(0)),
         };
 
         let store = Arc::new(Mutex::new(store));
@@ -1045,20 +1047,33 @@ impl VoxstenService {
                 {
                     break;
                 }
-                let (microphone, system, mic_base, system_base) = {
+                let (mic_tail, sys_tail, mic_from, sys_from, mic_empty, sys_empty) = {
                     let capture = capture.lock().unwrap();
-                    (
-                        capture.microphone.clone(),
-                        capture.system.clone(),
-                        capture.microphone_base_sample,
-                        capture.system_base_sample,
-                    )
+                    let mic_end = capture.microphone_base_sample + capture.microphone.len();
+                    let sys_end = capture.system_base_sample + capture.system.len();
+                    let mic_from = mic_scanner
+                        .fed_input()
+                        .max(capture.microphone_base_sample)
+                        .min(mic_end);
+                    let sys_from = system_scanner
+                        .fed_input()
+                        .max(capture.system_base_sample)
+                        .min(sys_end);
+                    let mic_tail = capture.microphone
+                        [mic_from - capture.microphone_base_sample..]
+                        .to_vec();
+                    let sys_tail = capture.system
+                        [sys_from - capture.system_base_sample..]
+                        .to_vec();
+                    let mic_empty = capture.microphone.is_empty();
+                    let sys_empty = capture.system.is_empty();
+                    (mic_tail, sys_tail, mic_from, sys_from, mic_empty, sys_empty)
                 };
-                if let Err(error) = mic_scanner.push(&microphone, mic_base) {
+                if let Err(error) = mic_scanner.push(&mic_tail, mic_from) {
                     *live_error.lock().unwrap() = Some(error.to_string());
                     return;
                 }
-                if let Err(error) = system_scanner.push(&system, system_base) {
+                if let Err(error) = system_scanner.push(&sys_tail, sys_from) {
                     *live_error.lock().unwrap() = Some(error.to_string());
                     return;
                 }
@@ -1088,8 +1103,8 @@ impl VoxstenService {
                         &mut system_quiet,
                     ),
                 ] {
-                    if (track == SourceTrack::Microphone && microphone.is_empty())
-                        || (track == SourceTrack::System && system.is_empty())
+                    if (track == SourceTrack::Microphone && mic_empty)
+                        || (track == SourceTrack::System && sys_empty)
                     {
                         continue;
                     }
@@ -3797,7 +3812,12 @@ impl FileProcessor for ServiceQueueProcessor {
         }
 
         sidecar_asr::unload_sidecar();
-        let mut proc_slot = self.runtime.shared_processor.lock().unwrap();
+        let gen_snapshot = self.runtime.shared_processor_gen.load(Ordering::Acquire);
+        let mut proc_slot = self
+            .runtime
+            .shared_processor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let needs_reload = proc_slot.is_none()
             || self.loaded_config.as_ref() != Some(&(variant, device_config.clone()));
         if needs_reload {
@@ -3814,14 +3834,25 @@ impl FileProcessor for ServiceQueueProcessor {
             *proc_slot = Some(loaded);
             self.loaded_config = Some((variant, device_config));
         }
-        let processor = proc_slot.as_mut().expect("queue model loaded above");
+        let mut processor = proc_slot.take().expect("queue model loaded above");
+        drop(proc_slot);
         processor.set_phrase_recognition(self.phrase_recognition);
         processor.set_punctuation_mode(settings.punctuation);
-        let duration = processor.process(job, set_total, emit, is_cancelled)?;
+        let process_result = processor.process(job, set_total, emit, is_cancelled);
         if let Some(tel) = processor.take_last_telemetry() {
             record_telemetry(&self.runtime, &self.store, &job.id, &tel);
         }
-        drop(proc_slot);
+        {
+            let mut slot = self
+                .runtime
+                .shared_processor
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if gen_snapshot == self.runtime.shared_processor_gen.load(Ordering::Acquire) {
+                *slot = Some(processor);
+            }
+        }
+        let duration = process_result?;
         maybe_auto_copy_and_notify_sink(&self.sink, &self.store, &job.id, &settings);
         Ok(duration)
     }
@@ -3908,9 +3939,32 @@ fn start_service_worker(
                 match outcome {
                     Ok(Ok(true)) => {}
                     Ok(Ok(false)) | Ok(Err(_)) => break,
-                    Err(_) => {
-                        let _ = store.lock().unwrap().recover_interrupted(crate::now_ms());
-                        *runtime.shared_processor.lock().unwrap() = None;
+                    Err(panic) => {
+                        let message = if let Some(text) = panic.downcast_ref::<&str>() {
+                            (*text).to_string()
+                        } else if let Some(text) = panic.downcast_ref::<String>() {
+                            text.clone()
+                        } else {
+                            "unknown panic payload".to_string()
+                        };
+                        let store_poisoned = store.is_poisoned();
+                        eprintln!(
+                            "queue worker panic recovered: {message} (store_poisoned={store_poisoned})"
+                        );
+                        {
+                            let mut guard = store.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Err(error) = guard.recover_interrupted(crate::now_ms()) {
+                                eprintln!("queue recover_interrupted failed: {error}");
+                            }
+                        }
+                        {
+                            let mut slot = runtime
+                                .shared_processor
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            *slot = None;
+                        }
+                        runtime.shared_processor_gen.fetch_add(1, Ordering::AcqRel);
                         processor.loaded_config = None;
                     }
                 }

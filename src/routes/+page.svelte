@@ -1084,6 +1084,17 @@
 	let t = $derived(copy[locale]);
 	let selected = $derived(items.find((item) => item.id === selectedId));
 	let audioSrc = $derived(mixedSrc || audioFiles[0] || selected?.audio_path || selected?.source_path || '');
+	let playUrl = $state('');
+	$effect(() => {
+		const src = audioSrc;
+		if (!src) { playUrl = ''; return; }
+		if (browserMode) { playUrl = src; return; }
+		let cancelled = false;
+		invoke('allow_audio_asset', { path: src })
+			.catch(() => {})
+			.then(() => { if (!cancelled) playUrl = convertFileSrc(src); });
+		return () => { cancelled = true; };
+	});
 	let selectedPath = $derived(selected?.kind === 'live' ? (audioFiles[0] ?? selected?.audio_path ?? '') : (selected?.source_path ?? ''));
 	function navigatePrimary(view: 'home' | 'history' | 'compare') {
 		primaryView = view;
@@ -2231,7 +2242,7 @@
 					{#if selected.status !== 'completed' && selected.total_chunks}
 						<progress class="transcribe-progress" max={selected.total_chunks} value={selected.completed_chunks}></progress>
 					{:else if audioSrc}
-						<div class="player-row">{#key audioSrc}<audio bind:this={audio} src={browserMode ? audioSrc : convertFileSrc(audioSrc)} ontimeupdate={() => playhead = audio?.currentTime ?? 0} onloadedmetadata={updatePlaybackDuration} ondurationchange={updatePlaybackDuration} onplay={() => audioPaused = false} onpause={() => audioPaused = true} onerror={audioFailed} controls></audio>{/key}{#if mixing}<span class="mix-hint">{locale === 'ru' ? 'Готовим общий звук…' : 'Preparing mixed audio…'}</span>{/if}</div>
+						<div class="player-row">{#key playUrl}<audio bind:this={audio} src={playUrl} ontimeupdate={() => playhead = audio?.currentTime ?? 0} onloadedmetadata={updatePlaybackDuration} ondurationchange={updatePlaybackDuration} onplay={() => audioPaused = false} onpause={() => audioPaused = true} onerror={audioFailed} controls></audio>{/key}{#if mixing}<span class="mix-hint">{locale === 'ru' ? 'Готовим общий звук…' : 'Preparing mixed audio…'}</span>{/if}</div>
 					{/if}
 				</div>
 

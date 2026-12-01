@@ -80,7 +80,7 @@ if ($Install) {
   $hklm = 'HKLM:/Software/Microsoft/Windows/CurrentVersion/Uninstall'
   $hklm32 = 'HKLM:/Software/WOW6432Node/Microsoft/Windows/CurrentVersion/Uninstall'
   function Apps($base) { @(Get-ItemProperty "$base/*" -ErrorAction SilentlyContinue) }
-  function IsVoxsten($app) { $app.DisplayName -match '^V[OØ]XSTEN$' }
+  function IsVoxsten($app) { $app.DisplayName -match '^V[OØ]XSTEN( \(\d+\.\d+\.\d+\))?$' }
   function Neighbors {
     foreach ($base in @($hkcu, $hklm, $hklm32)) {
       Apps $base | Where-Object DisplayName -match 'GigaAM|V[OØ]XTRACE' | Sort-Object PSPath | Select-Object PSPath, DisplayName, DisplayVersion, InstallLocation, UninstallString
