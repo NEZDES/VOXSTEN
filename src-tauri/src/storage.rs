@@ -923,6 +923,17 @@ impl Store {
             .optional()
     }
 
+    /// True if `path` is the source or archived audio path of a known recording.
+    /// Used to authorise runtime asset-protocol access without allowing arbitrary
+    /// filesystem reads from the frontend.
+    pub fn is_known_media_path(&self, path: &str) -> rusqlite::Result<bool> {
+        self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM transcriptions WHERE source_path = ?1 OR audio_path = ?1)",
+            [path],
+            |row| row.get::<_, bool>(0),
+        )
+    }
+
     pub fn search(&self, query: &str) -> rusqlite::Result<Vec<Transcription>> {
         let pattern = format!("%{}%", query.replace('%', "\\%").replace('_', "\\_"));
         let mut statement = self.connection.prepare(

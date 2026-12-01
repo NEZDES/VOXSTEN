@@ -95,14 +95,14 @@ if ($Install) {
   $uninstall = Join-Path $dir 'uninstall.exe'
   if (!(Test-Path -LiteralPath $uninstall)) { throw 'Expected uninstaller in isolated install directory' }
   try {
-    $registration = @(Apps $hkcu | Where-Object { IsVoxsten $_ })
+    $registration = @(Apps $hkcu | Where-Object { (IsVoxsten $_) -and ((($_.InstallLocation) -replace '"','') -eq $dir) })
     if ($registration.Count -ne 1 -or $registration[0].Publisher -ne 'NZDS/SOFTWARE') { throw 'Unexpected uninstall registration or publisher' }
     Smoke (Join-Path $dir 'voxsten.exe') 'continuity' $legacy
   } finally {
     $result = Start-Process -FilePath $uninstall -ArgumentList "/S _?=$dir" -Wait -PassThru
     if ($result.ExitCode -ne 0) { throw "NSIS uninstall exit: $($result.ExitCode)" }
   }
-  if (@(Apps $hkcu | Where-Object { IsVoxsten $_ }).Count -or (Test-Path -LiteralPath (Join-Path $dir 'voxsten.exe'))) { throw 'NSIS did not remove program and registration' }
+  if (@(Apps $hkcu | Where-Object { (IsVoxsten $_) -and ((($_.InstallLocation) -replace '"','') -eq $dir) }).Count -or (Test-Path -LiteralPath (Join-Path $dir 'voxsten.exe'))) { throw 'NSIS did not remove program and registration' }
   if (!(Test-Path -LiteralPath (Join-Path $legacy 'gigaam.sqlite3'))) { throw 'Uninstall removed fixture data' }
   if ((@(Neighbors) | ConvertTo-Json -Compress) -ne $before) { throw 'Neighbor install registrations changed' }
   Write-Output 'NSIS per-user install, publisher, installed runtime, uninstall, preserved library and unchanged neighbor registrations verified.'

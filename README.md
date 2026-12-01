@@ -6,7 +6,7 @@
 
 VØXSTEN by NZDS/SOFTWARE turns voice messages, recordings and meetings into editable text. The current candidate is a Flutter client over the Rust core: the Windows x64 app keeps the full local workspace, and the Android arm64 app is an import-only companion. The default native Russian recognition path works offline after the one-time model download; no account, Python, Docker or API key is required.
 
-The earlier Tauri desktop shell (Svelte frontend plus the `tauri-shell` Cargo feature) is still in the tree for rollback and reference only. No current workflow builds, tests, packages or ships it.
+The Windows x64 desktop is the Tauri shell (Svelte frontend plus the `tauri-shell` Cargo feature); it is built as an NSIS installer and a portable ZIP (see the Windows desktop build below). The Flutter `flutter_app` runner provides the Android companion and a Windows preview.
 
 ## Start here
 
@@ -31,6 +31,18 @@ VØXSTEN (`software.nzds.voxsten`) does not replace GigaAM Desktop, access its c
 
 ## Build
 
+### Windows desktop (Tauri shell)
+
+The shipped Windows x64 desktop is the Tauri shell (Svelte frontend + `tauri-shell`). From the repository root:
+
+```sh
+npm ci
+npm run tauri build                          # Svelte + Rust release; NSIS installer under src-tauri/target/release/bundle/nsis
+python scripts/package-voxsten-windows.py    # portable ZIP + SHA256SUMS into dist/voxsten
+```
+
+The Flutter runner described below provides the Android companion and a Windows preview; it is not the desktop installer path.
+
 Prerequisites: a Flutter release whose bundled Dart is 3.10.7 or newer (CI pins Flutter 3.38.8, satisfying the `^3.10.7` constraint in `flutter_app/pubspec.yaml`); Rust 1.99.0 as pinned in `rust-toolchain.toml`; and, for Windows, the Visual Studio C++ Build Tools plus the CMake/Ninja toolchain Flutter's Windows runner uses.
 
 Windows x64, from the repository root:
@@ -50,7 +62,7 @@ flutter build windows --release
 python scripts/package_voxsten_flutter.py \
   --runner flutter_app/build/windows/x64/runner/Release \
   --rust-release src-tauri/target/release \
-  --output dist --version 0.3.0 \
+  --output dist --version 0.3.1 \
   --license LICENSE --notices docs/THIRD_PARTY_NOTICES.md
 ```
 

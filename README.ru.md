@@ -44,7 +44,7 @@ flutter build windows --release
 python scripts/package_voxsten_flutter.py \
   --runner flutter_app/build/windows/x64/runner/Release \
   --rust-release src-tauri/target/release \
-  --output dist --version 0.3.0 \
+  --output dist --version 0.3.1 \
   --license LICENSE --notices docs/THIRD_PARTY_NOTICES.md
 ```
 

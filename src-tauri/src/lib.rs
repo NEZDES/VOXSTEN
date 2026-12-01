@@ -1493,7 +1493,31 @@ fn start_worker(
 }
 
 #[tauri::command]
-fn allow_audio_asset(app: tauri::AppHandle, path: String) -> Result<(), String> {
+fn allow_audio_asset(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<Mutex<Store>>>,
+    path: String,
+) -> Result<(), String> {
+    // Only authorise paths the backend already manages: files under the app data
+    // directory (live/mixed/recordings) or the exact source/audio path of a known
+    // transcription. This blocks arbitrary filesystem reads via the asset protocol.
+    let candidate = std::path::PathBuf::from(&path);
+    let under_app_data = app
+        .try_state::<WorkstationRuntime>()
+        .and_then(|runtime| std::fs::canonicalize(&runtime.app_data_dir).ok())
+        .and_then(|root| {
+            std::fs::canonicalize(&candidate)
+                .ok()
+                .map(|resolved| resolved.starts_with(&root))
+        })
+        .unwrap_or(false);
+    let allowed = under_app_data
+        || lock_store(&state)?
+            .is_known_media_path(&path)
+            .map_err(|error| error.to_string())?;
+    if !allowed {
+        return Err("refused to allow a path that is not a managed recording".to_string());
+    }
     app.asset_protocol_scope()
         .allow_file(path.as_str())
         .map_err(|error| error.to_string())
