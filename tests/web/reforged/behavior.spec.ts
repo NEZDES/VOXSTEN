@@ -129,10 +129,16 @@ test('settings navigate, save and cancel without leaking a second UI', async ({ 
 	await openSettingsSection(page, 'appearance', 'ru');
 	await expect(page.locator('.settings-workspace')).toHaveCount(1);
 
-	await page.locator('.settings-workspace .rail-item').filter({ hasText: 'Модели распознавания' }).click();
+	await expect(page.locator('.settings-workspace .rail-item').filter({ hasText: 'Модели распознавания' })).toHaveCount(0);
+	await expect(page.locator('.settings-workspace .rail-item').filter({ hasText: 'Среда выполнения' })).toHaveCount(0);
+	await page.locator('.settings-workspace .rail-item').filter({ hasText: 'Запись и поведение' }).click();
+	await expect(page.locator('.settings-heading h2')).toHaveText('Запись и поведение');
+	await page.locator('.app-rail .rail-nav').getByRole('button', { name: 'Модели', exact: true }).click();
 	await expect(page.locator('.settings-heading h2')).toHaveText('Модели распознавания');
-	await page.locator('.settings-workspace .rail-item').filter({ hasText: 'Среда выполнения' }).click();
+	await expect(page.locator('.settings-workspace.standalone .settings-rail')).toHaveCount(0);
+	await page.locator('.app-rail .rail-nav').getByRole('button', { name: 'Среда выполнения', exact: true }).click();
 	await expect(page.locator('.settings-heading h2')).toHaveText('Среда выполнения');
+	await expect(page.locator('.settings-workspace.standalone .settings-rail')).toHaveCount(0);
 	await expect(page.locator('.settings-footer .btn.primary')).toBeVisible();
 	await expect(page.locator('.settings-footer .btn.ghost')).toBeVisible();
 
@@ -174,6 +180,7 @@ test('settings scalar fields reach persistence and cancel survives rail navigati
 	await workspace.getByLabel('API URL', { exact: true }).fill('https://cancelled.example.test/v1');
 	await workspace.getByLabel('Temperature', { exact: true }).fill('0.9');
 	await page.locator('.app-rail .rail-nav').getByRole('button', { name: 'Models', exact: true }).click();
+	await page.locator('.rail-settings').click();
 	await workspace.getByRole('button', { name: 'Summarization', exact: true }).click();
 	await expect(workspace.getByLabel('API URL', { exact: true })).toHaveValue('https://cancelled.example.test/v1');
 	await resetCalls(page);

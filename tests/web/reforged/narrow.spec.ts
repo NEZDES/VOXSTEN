@@ -19,6 +19,10 @@ test('390px shell keeps primary actions visible and never scrolls sideways', asy
 	await expect(page.locator('.home-workspace')).toBeVisible();
 	await expect(page.getByRole('button', { name: /Начать запись/ })).toBeVisible();
 	await expect(page.locator('.rail-settings')).toBeVisible();
+	// Every primary workspace must stay reachable on the compact bottom rail.
+	for (const label of ['Новая расшифровка', 'История', 'Сравнение', 'Модели', 'Среда выполнения']) {
+		await expect(page.locator('.app-rail .rail-nav').getByRole('button', { name: label, exact: true })).toBeVisible();
+	}
 	await expectNoHorizontalOverflow(page);
 
 	await openLibrary(page, 'ru');

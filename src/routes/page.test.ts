@@ -86,7 +86,7 @@ describe('GigaAM page', () => {
 		});
 		render(Page);
 		await openSettingsTab('Модели распознавания');
-		await fireEvent.click(await screen.findByRole("button", { name: /^Загрузить FP32$/ }));
+		await fireEvent.click(await screen.findByRole("button", { name: /^Загрузить .*FP32/ }));
 		expect(invoke).toHaveBeenCalledWith("download_model", { variant: "v3_e2e_ctc.fp32" });
 		expect(invoke).not.toHaveBeenCalledWith("select_asr_model", expect.anything());
 	});
@@ -102,10 +102,12 @@ describe('GigaAM page', () => {
 		});
 		render(Page);
 		await openSettingsTab('Модели распознавания');
-		expect(await screen.findByText('Для повседневных русских записей.')).toHaveClass('muted-hint');
-		expect(screen.getByText('Для сравнения на той же записи.')).toHaveClass('muted-hint');
-		expect(screen.getByText('v3_e2e_ctc.int8 · 227 MB · ~450 МБ VRAM')).toBeInTheDocument();
-		expect(screen.getByText('v3_e2e_ctc.fp32 · 888 MB · ~1400 МБ VRAM')).toBeInTheDocument();
+		expect(await screen.findByText('Для повседневных русских записей.')).toHaveClass('variant-purpose');
+		expect(screen.getByText('Для сравнения на той же записи.')).toHaveClass('variant-purpose');
+		expect(screen.getByText('227 МБ на диске · ~450 МБ VRAM · оценка')).toBeInTheDocument();
+		expect(screen.getByText('888 МБ на диске · ~1,4 ГБ VRAM · оценка')).toBeInTheDocument();
+		expect(screen.getByText('ID · v3_e2e_ctc.int8 · INT8')).toBeInTheDocument();
+		expect(screen.getByText('ID · v3_e2e_ctc.fp32 · FP32')).toBeInTheDocument();
 		expect(screen.queryByText('Максимум точности (FP32)')).not.toBeInTheDocument();
 	});
 	it('runs both installed models for a selected history item and shows the saved comparison', async () => {
@@ -210,7 +212,7 @@ describe('GigaAM page', () => {
 		await fireEvent.click(screen.getByText('Распознать с диаризацией', { selector: 'button' }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Продолжить' }));
 		const settings = await screen.findByRole('region', { name: 'Настройки рабочей станции' });
-		await fireEvent.click(within(settings).getByRole('button', { name: 'Модели распознавания' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Модели' }));
 		expect(await screen.findByRole('button', { name: /Загрузить модель говорящих/ })).toBeTruthy();
 		expect(invoke).not.toHaveBeenCalledWith('retry_transcription', expect.anything());
 	});
@@ -675,9 +677,27 @@ describe('GigaAM page', () => {
 
 	async function openSettingsTab(name: string) {
 		const settings = await openSettings();
-		await fireEvent.click(within(settings).getByRole('button', { name }));
+		if (name === 'Модели распознавания') await fireEvent.click(screen.getByRole('button', { name: 'Модели' }));
+		else if (name === 'Среда выполнения') await fireEvent.click(screen.getByRole('button', { name }));
+		else await fireEvent.click(within(settings).getByRole('button', { name }));
 		return settings;
 	}
+
+	it.each(['browser', 'native'] as const)('restores numeric summary preferences from %s persistence after mount', async (storage) => {
+		mockBackend();
+		const preferences = { source: 'ollama', ollama: 'test-local-model', temperature: 0.4, max_tokens: 2048, timeout_secs: 180 };
+		if (storage === 'browser') localStorage.setItem('gigaam-summary-settings', JSON.stringify(preferences));
+		else {
+			const backend = invoke.getMockImplementation()!;
+			invoke.mockImplementation(async (command: string, ...args: unknown[]) => command === 'load_summary_settings' ? preferences : backend(command, ...args));
+		}
+		render(Page);
+		await waitFor(() => expect(invoke).toHaveBeenCalledWith('load_summary_settings'));
+		await openSettingsTab('Саммаризация');
+		expect(screen.getByLabelText('Температура')).toHaveValue(0.4);
+		expect(screen.getByLabelText('Максимум токенов')).toHaveValue(2048);
+		expect(screen.getByLabelText('Таймаут (с)')).toHaveValue(180);
+	});
 
 	it('shows the first-run model download and invokes the downloader', async () => {
 		mockBackend({ installed: false });

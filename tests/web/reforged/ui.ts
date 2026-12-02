@@ -83,7 +83,9 @@ const sectionLabels: Record<'appearance' | 'recognition' | 'runtime', Record<Loc
 
 export async function openSettingsSection(page: Page, section: 'appearance' | 'recognition' | 'runtime', locale: Locale): Promise<Locator> {
 	const workspace = await openSettings(page);
-	await workspace.locator('.rail-item').filter({ hasText: sectionLabels[section][locale] }).click();
+	if (section === 'recognition') await page.locator('.app-rail .rail-nav').getByRole('button', { name: locale === 'ru' ? 'Модели' : 'Models', exact: true }).click();
+	else if (section === 'runtime') await page.locator('.app-rail .rail-nav').getByRole('button', { name: locale === 'ru' ? 'Среда выполнения' : 'Runtime', exact: true }).click();
+	else await workspace.locator('.rail-item').filter({ hasText: sectionLabels[section][locale] }).click();
 	await expect(workspace.locator('.settings-heading h2')).toHaveText(sectionLabels[section][locale]);
 	return workspace;
 }

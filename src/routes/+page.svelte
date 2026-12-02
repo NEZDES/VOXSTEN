@@ -7,6 +7,7 @@
 	import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
 	import { isTauriRuntime } from '#lib/runtime.ts';
 	import { groupSentenceSegments } from '#lib/sentence-groups.ts';
+	import { recordingCount } from '#lib/ui/plural.ts';
 	import Dropdown from '#lib/Dropdown.svelte';
 	import brandIcon from '#lib/assets/favicon.svg';
 		import { WebSession } from '#lib/web-session.ts';
@@ -429,6 +430,18 @@
 	let summaryTemp = $state(0.2);
 	let summaryMaxTokens = $state(1200);
 	let summaryTimeoutSecs = $state(300);
+	type SummaryPreferences = { source?: string; endpoint?: string; model?: string; ollama?: string; gguf?: string; temperature?: number; max_tokens?: number; timeout_secs?: number };
+	function restoreSummaryPreferences(saved: SummaryPreferences | null) {
+		if (!saved || typeof saved !== 'object') return;
+		if (saved.source && ['ollama', 'gguf', 'api'].includes(saved.source)) summarySource = saved.source;
+		if (typeof saved.endpoint === 'string') summaryEndpoint = saved.endpoint;
+		if (typeof saved.model === 'string') { summaryModel = saved.model; if (saved.model) summaryApiModels = [saved.model]; }
+		if (typeof saved.ollama === 'string') ollamaModel = saved.ollama;
+		if (typeof saved.gguf === 'string') ggufPath = saved.gguf;
+		if (typeof saved.temperature === 'number' && Number.isFinite(saved.temperature)) summaryTemp = saved.temperature;
+		if (typeof saved.max_tokens === 'number' && Number.isFinite(saved.max_tokens)) summaryMaxTokens = saved.max_tokens;
+		if (typeof saved.timeout_secs === 'number' && Number.isFinite(saved.timeout_secs)) summaryTimeoutSecs = saved.timeout_secs;
+	}
 	let autoCopyNotice = $state('');
 	let captureExitNotice = $state('');
 	let timelineFilter = $state<'all' | 'decisions'>('all');
@@ -1768,10 +1781,10 @@
 			const hasLocalSelection = localStorage.getItem('gigaam-drive-selection') !== null || localStorage.getItem('gigaam-drive-remote-selection') !== null;
 			if (!hasLocalSelection) void invoke<{ local?: string[]; remote?: string[] }>('google_drive_selection').then((saved) => { if (Array.isArray(saved?.local)) driveSelected = saved.local.filter((value): value is string => typeof value === 'string'); if (Array.isArray(saved?.remote)) driveSelectedRemote = saved.remote.filter((value): value is string => typeof value === 'string'); }).catch((cause) => { error = String(cause); });
 		}
-		try { const saved = JSON.parse(localStorage.getItem('gigaam-summary-settings') ?? '{}'); if (['ollama','gguf','api'].includes(saved.source)) summarySource = saved.source; if (typeof saved.endpoint === 'string') summaryEndpoint = saved.endpoint; if (typeof saved.model === 'string') { summaryModel = saved.model; if (saved.model) summaryApiModels = [saved.model]; } if (typeof saved.ollama === 'string') ollamaModel = saved.ollama; if (typeof saved.gguf === 'string') ggufPath = saved.gguf; } catch { /* Keep defaults for invalid stored settings. */ }
+		try { restoreSummaryPreferences(JSON.parse(localStorage.getItem('gigaam-summary-settings') ?? '{}')); } catch { /* Keep defaults for invalid stored settings. */ }
 		if ('__TAURI_INTERNALS__' in window) {
 			void invoke<string>('model_directory').then((path) => { modelDirectory = path || ''; }).catch(() => {});
-			void invoke<{ source?: string; endpoint?: string; model?: string; ollama?: string; gguf?: string } | null>('load_summary_settings').then((saved) => { if (!saved || summarySettingsOpen) return; if (saved.source && ['ollama','gguf','api'].includes(saved.source)) summarySource = saved.source; if (typeof saved.endpoint === 'string') summaryEndpoint = saved.endpoint; if (typeof saved.model === 'string') { summaryModel = saved.model; if (saved.model) summaryApiModels = [saved.model]; } if (typeof saved.ollama === 'string') ollamaModel = saved.ollama; if (typeof saved.gguf === 'string') ggufPath = saved.gguf; }).catch(() => { error = locale === 'ru' ? 'Не удалось загрузить настройки суммаризации' : 'Could not load summary settings'; });
+			void invoke<SummaryPreferences | null>('load_summary_settings').then((saved) => { if (!summarySettingsOpen) restoreSummaryPreferences(saved); }).catch(() => { error = locale === 'ru' ? 'Не удалось загрузить настройки суммаризации' : 'Could not load summary settings'; });
 		}
 		let savedTheme: string | null = null;
 		try { savedTheme = localStorage.getItem('theme'); } catch { /* Do not block recording initialization. */ }
@@ -2078,7 +2091,7 @@
 
 	{#if !driveBrowserOpen}
 		<aside class="sessions-pane">
-			<header class="library-heading"><div><h2>{locale === 'ru' ? 'Ваша библиотека' : 'Your library'}</h2><p>{items.length} {locale === 'ru' ? 'записей' : 'recordings'}</p></div>{#if treeBrowse}<button class="ghost" aria-label={locale === 'ru' ? 'Закрыть папки' : 'Close folders'} onclick={() => treeBrowse = false}><Icon name="close" size={18}/></button>{:else}<button class="ghost" aria-label={t.add} onclick={() => void pickFiles()}><Icon name="plus" size={18}/></button>{/if}</header>
+			<header class="library-heading"><div><h2>{locale === 'ru' ? 'Ваша библиотека' : 'Your library'}</h2><p>{recordingCount(items.length, locale)}</p></div>{#if treeBrowse}<button class="ghost" aria-label={locale === 'ru' ? 'Закрыть папки' : 'Close folders'} onclick={() => treeBrowse = false}><Icon name="close" size={18}/></button>{:else}<button class="ghost" aria-label={t.add} onclick={() => void pickFiles()}><Icon name="plus" size={18}/></button>{/if}</header>
 			<div class="search-row">
 				<label class="search"><Icon name="search" size={18}/><input aria-label={t.search} bind:value={query} oninput={() => void refresh()} placeholder={t.search} /></label>
 				<button class="ghost folder-add" aria-label={locale === 'ru' ? 'Создать папку' : 'Create folder'} title={locale === 'ru' ? 'Создать папку' : 'Create folder'} onclick={() => { folderName = ''; folderDialog = 'create'; }}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 6h7l2 2h9v11H3zM15 10v6m-3-3h6"/></svg></button>

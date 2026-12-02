@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { modelDescription, profileLabel } from './catalog-copy.js';
+import { modelDescription, modelTitle, profileLabel } from './catalog-copy.js';
 
 describe('built-in catalogue presentation', () => {
 	it('localizes every existing ASR variant without changing its identifier', () => {
@@ -12,5 +12,12 @@ describe('built-in catalogue presentation', () => {
 		expect(profileLabel('russian_fast', 'en', 'Быстрый русский')).toBe('Russian · fast');
 		expect(profileLabel('custom-session', 'en', 'Мой профиль')).toBe('Мой профиль');
 		expect(modelDescription('future-model', 'en', 'Provided description')).toBe('Provided description');
+	});
+	it('provides human-readable localized titles while keeping identifiers untouched', () => {
+		expect(modelTitle('v3_e2e_ctc.int8', 'ru', 'fallback')).toBe('Стандарт · Русский E2E CTC (INT8)');
+		expect(modelTitle('v3_e2e_ctc.int8', 'en', 'fallback')).toBe('Standard · Russian E2E CTC (INT8)');
+		expect(modelTitle('v3_e2e_ctc.int8', 'en', 'fallback')).not.toMatch(/[А-Яа-яЁё]/);
+		expect(modelTitle('future-model', 'en', 'Provided name')).toBe('Provided name');
+		expect(modelTitle('future-model', 'ru')).toBe('future-model');
 	});
 });

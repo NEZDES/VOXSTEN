@@ -17,8 +17,32 @@ const englishModels: Record<string, string> = {
 	'v3_rnnt.fp32': 'Russian RNNT as an alternative to CTC. Requires the onnx-asr sidecar with Python 3.10–3.13 or Docker. No native punctuation.',
 	'v3_e2e_rnnt.fp32': 'Russian end-to-end RNNT with native punctuation. Requires the onnx-asr sidecar with Python 3.10–3.13 or Docker; install its environment in Runtime first.'
 };
+const russianModelTitles: Record<string, string> = {
+	'v3_e2e_ctc.int8': 'Стандарт · Русский E2E CTC (INT8)',
+	'v3_e2e_ctc.fp32': 'Полная точность · Русский E2E CTC (FP32)',
+	'v3_ctc.int8': 'Компактная · Русский CTC (INT8)',
+	'v3_ctc.fp32': 'Полная точность · Русский CTC (FP32)',
+	'multilingual_ctc.int8': 'Компактная · Мультиязычный CTC (INT8)',
+	'multilingual_large_ctc.int8': 'Расширенная · Мультиязычный CTC (INT8)',
+	'v3_rnnt.fp32': 'Русский RNNT (FP32)',
+	'v3_e2e_rnnt.fp32': 'Русский E2E RNNT (FP32)'
+};
+const englishModelTitles: Record<string, string> = {
+	'v3_e2e_ctc.int8': 'Standard · Russian E2E CTC (INT8)',
+	'v3_e2e_ctc.fp32': 'Full precision · Russian E2E CTC (FP32)',
+	'v3_ctc.int8': 'Compact · Russian CTC (INT8)',
+	'v3_ctc.fp32': 'Full precision · Russian CTC (FP32)',
+	'multilingual_ctc.int8': 'Compact · Multilingual CTC (INT8)',
+	'multilingual_large_ctc.int8': 'Large · Multilingual CTC (INT8)',
+	'v3_rnnt.fp32': 'Russian RNNT (FP32)',
+	'v3_e2e_rnnt.fp32': 'Russian E2E RNNT (FP32)'
+};
 export function profileLabel(id: string, locale: 'ru' | 'en', original: string): string {
 	return locale === 'en' ? englishProfiles[id] ?? original : original;
+}
+export function modelTitle(id: string, locale: 'ru' | 'en', fallback = ''): string {
+	const table = locale === 'en' ? englishModelTitles : russianModelTitles;
+	return table[id] ?? (fallback || id);
 }
 export function modelDescription(id: string, locale: 'ru' | 'en', original = ''): string {
 	return locale === 'en' ? englishModels[id] ?? original : original;
