@@ -844,6 +844,15 @@ pub mod platform {
         for entry in fs::read_dir(&directory).unwrap().flatten() { fs::remove_file(entry.path()).unwrap(); }
         fs::remove_dir(directory).unwrap();
     }
+    #[test]
+    fn invalid_packet_timestamp_never_becomes_anchor() {
+        assert_eq!(packet_stamp(true, 42, 0, 100, 999), 42);
+        // Invalid device timestamps are ignored: continue from the last good
+        // stamp, or fall back to the arrival clock.
+        assert_eq!(packet_stamp(false, 42, 0, 100, 999), 899);
+        assert_eq!(packet_stamp(false, 42, 500, 100, 999), 500);
+    }
+
     use crate::capture_recovery::{CaptureAttempt, SupervisorEvent};
     use rubato::{FftFixedIn, Resampler};
     use std::{
@@ -878,6 +887,19 @@ pub mod platform {
             return 0;
         }
         (ticks as u128 * 10_000_000 / freq as u128) as u64
+    }
+
+    /// Timestamp for one application-loopback packet. An invalid device
+    /// timestamp must never become the timeline anchor: continue from the
+    /// last good packet, or from the arrival clock when there is none.
+    fn packet_stamp(valid: bool, timestamp: u64, next_stamp: u64, span: u64, now: u64) -> u64 {
+        if valid {
+            timestamp
+        } else if next_stamp != 0 {
+            next_stamp
+        } else {
+            now.saturating_sub(span)
+        }
     }
 
     fn capture_application(
@@ -915,22 +937,31 @@ pub mod platform {
                     crate::capture_target::verify(target)?;
                     checked = std::time::Instant::now();
                 }
-                let info = reader.read_from_device_to_deque(&mut bytes)?;
-                if bytes.is_empty() { let _ = event.wait_for_event(100); continue; }
-                let packet: Vec<u8> = bytes.drain(..).collect();
-                let samples = bytes_to_mono_f32(&packet, 2, 4, true);
-                let span = samples.len() as u64 * 10_000_000 / 48_000;
-                let valid = info.timestamp != 0 && !info.flags.timestamp_error;
-                let stamp = if valid { info.timestamp } else if next_stamp != 0 {
-                    next_stamp
-                } else {
-                    qpc_100ns().saturating_sub(span)
-                };
-                next_stamp = stamp.saturating_add(span);
-                let mut state = capture.lock().unwrap();
-                state.sys_raw += samples.len() as u64;
-                if !valid { state.sys_error_packets += 1; }
-                state.append_timed(false, stamp, samples);
+                // Drain every packet the engine has queued. Waiting for one
+                // event per packet lets the queue grow when a wake-up covers
+                // more than one period; each packet keeps its own metadata.
+                loop {
+                    let info = reader.read_from_device_to_deque(&mut bytes)?;
+                    if bytes.is_empty() {
+                        break;
+                    }
+                    let packet: Vec<u8> = bytes.drain(..).collect();
+                    let samples = bytes_to_mono_f32(&packet, 2, 4, true);
+                    let span = samples.len() as u64 * 10_000_000 / 48_000;
+                    let valid = info.timestamp != 0 && !info.flags.timestamp_error;
+                    let stamp = packet_stamp(valid, info.timestamp, next_stamp, span, qpc_100ns());
+                    next_stamp = stamp.saturating_add(span);
+                    let mut state = capture.lock().unwrap();
+                    state.sys_raw += samples.len() as u64;
+                    if !valid {
+                        state.sys_error_packets += 1;
+                    }
+                    state.append_timed(false, stamp, samples);
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                }
+                let _ = event.wait_for_event(100);
             }
             Ok(())
         })();
@@ -1242,72 +1273,93 @@ pub mod platform {
                                 anyhow::bail!("AUDCLNT_E_DEVICE_INVALIDATED: default render endpoint changed");
                             }
                         }
-                        let t0 = std::time::Instant::now();
-                        let info = reader.read_from_device_to_deque(&mut bytes)?;
-                        let t1 = std::time::Instant::now();
-                        // Bulk-convert: byte-wise popping costs per-packet CPU
-                        // on the time-critical capture thread.
-                        let raw: Vec<u8> = bytes.drain(..).collect();
-                        let mono = bytes_to_mono_f32(&raw, dev_ch, bytes_per_sample, float32);
-                        let raw_len = mono.len();
-                        healthy_audio_samples = healthy_audio_samples.saturating_add(raw_len.saturating_mul(48_000) / dev_rate);
-                        crate::capture_recovery::reset_after_healthy_capture(reconnect_attempts, healthy_audio_samples);
-                        let samples_48k = if let Some(resampler) = resampler.as_mut() {
-                            pending.extend_from_slice(&mono);
-                            let mut out = Vec::new();
-                            while pending.len() >= chunk_size {
-                                out.extend(
-                                    resampler
-                                        .process(&[&pending[..chunk_size]], None)?
-                                        .remove(0),
-                                );
-                                pending.drain(..chunk_size);
+                        // Drain every queued packet per wake-up. One event
+                        // per packet would fall behind whenever a wake-up
+                        // covers several periods; each packet still carries
+                        // its own timestamp and flags.
+                        loop {
+                            let t0 = std::time::Instant::now();
+                            let info = reader.read_from_device_to_deque(&mut bytes)?;
+                            let t1 = std::time::Instant::now();
+                            // Bulk-convert: byte-wise popping costs per-packet CPU
+                            // on the time-critical capture thread.
+                            let raw: Vec<u8> = bytes.drain(..).collect();
+                            if raw.is_empty() {
+                                break;
                             }
-                            if skip > 0 {
-                                let drop = skip.min(out.len());
-                                out.drain(..drop);
-                                skip -= drop;
+                            let mono = bytes_to_mono_f32(&raw, dev_ch, bytes_per_sample, float32);
+                            let raw_len = mono.len();
+                            healthy_audio_samples = healthy_audio_samples.saturating_add(raw_len.saturating_mul(48_000) / dev_rate);
+                            crate::capture_recovery::reset_after_healthy_capture(reconnect_attempts, healthy_audio_samples);
+                            let samples_48k = if let Some(resampler) = resampler.as_mut() {
+                                pending.extend_from_slice(&mono);
+                                let mut out = Vec::new();
+                                while pending.len() >= chunk_size {
+                                    out.extend(
+                                        resampler
+                                            .process(&[&pending[..chunk_size]], None)?
+                                            .remove(0),
+                                    );
+                                    pending.drain(..chunk_size);
+                                }
+                                if skip > 0 {
+                                    let drop = skip.min(out.len());
+                                    out.drain(..drop);
+                                    skip -= drop;
+                                }
+                                out
+                            } else {
+                                mono
+                            };
+                            let t2 = std::time::Instant::now();
+                            let mut state = capture.lock().unwrap();
+                            let t3 = std::time::Instant::now();
+                            let valid = info.timestamp != 0 && !info.flags.timestamp_error;
+                            if info.flags.timestamp_error {
+                                if mic {
+                                    state.mic_error_packets += 1;
+                                } else {
+                                    state.sys_error_packets += 1;
+                                }
                             }
-                            out
-                        } else {
-                            mono
-                        };
-                        let t2 = std::time::Instant::now();
-                        let mut state = capture.lock().unwrap();
-                        let t3 = std::time::Instant::now();
-                        if !info.flags.timestamp_error {
-                            if info.timestamp != 0 {
+                            if valid {
                                 last_ts = info.timestamp;
                                 since_ts = 0;
                             }
+                            // Invalid timestamps still deliver real PCM: append it
+                            // with stamp 0 so it can never become the timeline
+                            // anchor, but no audio is dropped.
                             since_ts += samples_48k.len();
                             if mic {
                                 state.mic_raw += raw_len as u64;
                             } else {
                                 state.sys_raw += raw_len as u64;
                             }
-                            state.append_timed(mic, info.timestamp, samples_48k);
-                        } else if mic {
-                            state.mic_error_packets += 1;
-                        } else {
-                            state.sys_error_packets += 1;
+                            state.append_timed(
+                                mic,
+                                if valid { info.timestamp } else { 0 },
+                                samples_48k,
+                            );
+                            // Phase accounting for loop diagnostics.
+                            let read_us = t1.saturating_duration_since(t0).as_micros() as u64;
+                            let work_us = t2.saturating_duration_since(t1).as_micros() as u64;
+                            let lock_us = t3.saturating_duration_since(t2).as_micros() as u64;
+                            if mic {
+                                state.mic_iters += 1;
+                                state.mic_read_us += read_us;
+                                state.mic_work_us += work_us;
+                                state.mic_lock_us += lock_us;
+                            } else {
+                                state.sys_iters += 1;
+                                state.sys_read_us += read_us;
+                                state.sys_work_us += work_us;
+                                state.sys_lock_us += lock_us;
+                            }
+                            drop(state);
+                            if stop_flag.load(Ordering::Relaxed) {
+                                break;
+                            }
                         }
-                        // Phase accounting for loop diagnostics.
-                        let read_us = t1.saturating_duration_since(t0).as_micros() as u64;
-                        let work_us = t2.saturating_duration_since(t1).as_micros() as u64;
-                        let lock_us = t3.saturating_duration_since(t2).as_micros() as u64;
-                        if mic {
-                            state.mic_iters += 1;
-                            state.mic_read_us += read_us;
-                            state.mic_work_us += work_us;
-                            state.mic_lock_us += lock_us;
-                        } else {
-                            state.sys_iters += 1;
-                            state.sys_read_us += read_us;
-                            state.sys_work_us += work_us;
-                            state.sys_lock_us += lock_us;
-                        }
-                        drop(state);
                         let waited = event.wait_for_event(100);
                         if waited.is_err() {
                             let mut state = capture.lock().unwrap();
@@ -1336,9 +1388,15 @@ pub mod platform {
                                 let drop = skip.min(out.len());
                                 out.drain(..drop);
                             }
-                            if !out.is_empty() && last_ts != 0 {
-                                let tail_ts = last_ts
-                                    + (since_ts as u64 * 10_000_000 / 48_000);
+                            if !out.is_empty() {
+                                // Keep the tail even when no valid device
+                                // timestamp was ever seen; stamp 0 preserves
+                                // it without anchoring the timeline.
+                                let tail_ts = if last_ts != 0 {
+                                    last_ts + (since_ts as u64 * 10_000_000 / 48_000)
+                                } else {
+                                    0
+                                };
                                 capture
                                     .lock()
                                     .unwrap()
@@ -1839,6 +1897,26 @@ mod tests {
         assert_eq!(capture.microphone.len(), 20);
         assert_eq!(&capture.microphone[..10], &[1.0; 10]);
         assert_eq!(&capture.microphone[10..], &[2.0; 10]);
+    }
+
+    #[test]
+    fn unstamped_pcm_is_kept_without_anchoring_timeline() {
+        let mut capture = LiveCapture::new(
+            "live".into(),
+            0,
+            LiveSource::System,
+            None,
+            false,
+            ArchiveFormat::Flac,
+            1.0,
+            PathBuf::new(),
+            None,
+        );
+        capture.append_timed(false, 0, vec![0.25; 480]);
+        assert_eq!(capture.system.len(), 480);
+        assert!(capture.timeline_origin_100ns.is_none());
+        assert!(capture.sys_start_offset.is_none());
+        assert_eq!(capture.sys_packets, 1);
     }
 
     #[test]
