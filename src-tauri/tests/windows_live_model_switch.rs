@@ -126,7 +126,8 @@ fn assert_variants_installed(service: &VoxstenService) {
             "variant {id} is not installed in the prepared profile"
         );
     }
-    let models = Path::new(&service.model_directory());
+    let models_dir = service.model_directory();
+    let models = Path::new(&models_dir);
     for id in [VARIANT_A, VARIANT_B] {
         let variant = ModelVariant::parse(id).expect("known variant id");
         assert!(
