@@ -36,6 +36,31 @@ flutter build windows --release
 
 `--no-default-features --features flutter-bridge` builds the bridge library without the Tauri shell. `flutter build windows` copies `src-tauri/target/release/gigaam_desktop_lib.dll` into the runner when it exists, so build the Rust library first. An unsigned portable ZIP without model weights can then be produced from the built runner:
 
+```powershell
+# Tauri shell (NSIS/portable resource) build, Windows x64, clean target.
+# Run from the repo root. CARGO_NET_OFFLINE must be unset: in offline mode
+# ort-sys skips provisioning its locked prebuilt (onnxruntime.lib) and the
+# release link fails with LNK1120.
+pwsh -NoProfile -File scripts/stage_voxsten_windows_ort.ps1
+
+# The script stages the five provider DLLs from the exact locked ort-sys
+# 2.0.0-rc.13 distribution into target/release *before* cargo runs, so
+# tauri-build can resolve `bundle > resources`. It uses `-DryRun` to print
+# the plan and `-OrtCacheDir` when the ORT cache is not in LOCALAPPDATA.
+# It does not touch model weights, user profiles, or debug build artifacts.
+
+# Then package (same host/release dir; no offline flag):
+python scripts/package-voxsten-windows.py
+```
+
+For CI/non-interactive use the equivalent single build command (only after the DLLs exist in `src-tauri/target/x86_64-pc-windows-msvc/release`) is:
+
+```
+cargo build --locked --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc --release --no-default-features --features tauri-shell,record-shortcut
+```
+
+The staging script's pinned dist (`efb686…`, `cuda13,tensorrt,nvrtx,directml`) comes from `ort-sys`'s locked dependency table; it is verified by `scripts/tests/test_stage_voxsten_windows_ort.py` (runs on any host).
+
 ```sh
 python scripts/package_voxsten_flutter.py \
   --runner flutter_app/build/windows/x64/runner/Release \
