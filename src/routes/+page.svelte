@@ -2785,7 +2785,8 @@
 	.gain-row input { flex: 1; accent-color: var(--accent); }
 	.gain-row b { font-size: 12px; min-width: 34px; text-align: right; font-family: var(--mono); }
 	.meters { display: grid; gap: 6px; }
-	.meter-row { display: grid; grid-template-columns: 80px 1fr 48px; align-items: center; gap: 8px; font-size: 11.5px; }
+	.meter-row { display: grid; grid-template-columns: max-content minmax(0, 1fr) auto; align-items: center; gap: 8px; font-size: 11.5px; }
+	.meter-row > span { white-space: nowrap; }
 	.meter-bar { height: 7px; border-radius: 999px; background: var(--surface-2); overflow: hidden; border: 1px solid var(--border); }
 	.meter-bar i { display: block; height: 100%; width: calc(var(--level) * 100%); background: var(--ok); transition: width 0.1s linear; }
 	.meter-bar i.sys { background: var(--accent); }
