@@ -923,14 +923,25 @@ pub mod platform {
         crate::capture_target::verify(target)?;
         if stop.load(Ordering::Acquire) { return Ok(()); }
         client.start_stream()?;
-        {
+        let log_path = {
             let mut state = capture.lock().unwrap();
             state.sys_format = "48000Hzx2ch/f32 (application)".into();
             state.system_capture_state = "capturing".into();
-        }
+            state.log_path.clone()
+        };
         let mut checked = std::time::Instant::now();
         let mut bytes = VecDeque::new();
         let mut next_stamp = 0;
+        // Collect only timing/counter metadata; no logging I/O on the packet path.
+        const MAX_TIMING_ANOMALIES: usize = 64;
+        let mut anomalies = Vec::with_capacity(if log_path.is_some() {
+            MAX_TIMING_ANOMALIES
+        } else {
+            0
+        });
+        let mut anomaly_count = 0u64;
+        let mut previous_packet: Option<(u64, u64, u64)> = None;
+        let mut received_frames = 0u64;
         let result = (|| -> Result<()> {
             while !stop.load(Ordering::Acquire) {
                 if checked.elapsed() >= std::time::Duration::from_secs(1) {
@@ -949,6 +960,47 @@ pub mod platform {
                     let samples = bytes_to_mono_f32(&packet, 2, 4, true);
                     let span = samples.len() as u64 * 10_000_000 / 48_000;
                     let valid = info.timestamp != 0 && !info.flags.timestamp_error;
+                    if log_path.is_some() {
+                        let (index_delta, qpc_delta) =
+                            previous_packet.map_or((0, 0), |(index, stamp, frames)| {
+                                let index_delta = if index == 0 && info.index == 0 {
+                                    0 // This endpoint may not supply a frame position.
+                                } else {
+                                    i128::from(info.index) - i128::from(index) - i128::from(frames)
+                                };
+                                let qpc_delta = if valid && stamp != 0 {
+                                    i128::from(info.timestamp)
+                                        - i128::from(stamp)
+                                        - i128::from(frames * 10_000_000 / 48_000)
+                                } else {
+                                    0
+                                };
+                                (index_delta, qpc_delta)
+                            });
+                        if info.flags.data_discontinuity
+                            || index_delta != 0
+                            || qpc_delta.unsigned_abs() >= 200_000
+                        {
+                            anomaly_count += 1;
+                            if anomalies.len() < MAX_TIMING_ANOMALIES {
+                                anomalies.push((
+                                    received_frames,
+                                    info.index,
+                                    index_delta,
+                                    qpc_delta,
+                                    info.flags.data_discontinuity,
+                                    info.flags.silent,
+                                    valid,
+                                ));
+                            }
+                        }
+                        previous_packet = Some((
+                            info.index,
+                            if valid { info.timestamp } else { 0 },
+                            samples.len() as u64,
+                        ));
+                        received_frames += samples.len() as u64;
+                    }
                     let stamp = packet_stamp(valid, info.timestamp, next_stamp, span, qpc_100ns());
                     next_stamp = stamp.saturating_add(span);
                     let mut state = capture.lock().unwrap();
@@ -966,6 +1018,14 @@ pub mod platform {
             Ok(())
         })();
         let stopped = client.stop_stream();
+        if let Some(path) = log_path {
+            debug_log(&path, &format!("application loopback: received_frames={received_frames} timing_anomalies={anomaly_count}"));
+            for (frame, index, index_delta, qpc_delta, discontinuity, silent, timestamp_valid) in
+                anomalies
+            {
+                debug_log(&path, &format!("application loopback timing: received_frame={frame} device_index={index} index_delta_frames={index_delta} qpc_delta_100ns={qpc_delta} discontinuity={discontinuity} silent={silent} timestamp_valid={timestamp_valid}"));
+            }
+        }
         result?;
         stopped?;
         Ok(())
