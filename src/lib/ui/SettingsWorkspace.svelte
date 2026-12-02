@@ -33,6 +33,7 @@
 		asrCatalog: { selected?: string; variants?: Array<{ id: string; display_name?: string; precision: string; installed: boolean; total_bytes: number; vram_hint_mb?: number; recommended_use?: string }> } | null;
 		asrAction: string;
 		asrDownloadPending: boolean;
+		asrDownloadVariant: string;
 		model: { downloading: boolean; installed: boolean; downloaded_bytes: number; total_bytes: number };
 		recording: boolean;
 		finalizing: boolean;
@@ -183,7 +184,7 @@
 		return modelTitle(variant.id, locale, variant.display_name ?? variant.precision.toUpperCase());
 	}
 	function variantDownloading(variant: Variant): boolean {
-		return !variant.installed && p.asrAction === variant.id && p.asrDownloadPending;
+		return !variant.installed && (p.asrDownloadVariant === variant.id || (p.asrAction === variant.id && p.asrDownloadPending));
 	}
 
 	const gpu = $derived(gpuStatus?.gpus?.[0] ?? null);
@@ -310,7 +311,7 @@
 									<div class="variant-copy">
 										<div class="variant-title">
 											<strong>{variantTitle(variant)}</strong>
-											{#if p.asrCatalog?.selected === variant.id && variant.installed}<span class="badge-selected">{T('Выбрана', 'Selected')}</span>{:else if variantDownloading(variant)}<span class="badge-progress">{T('Загружается', 'Downloading')}</span>{:else if variant.installed}<span class="badge-installed">{T('Установлена', 'Installed')}</span>{:else}<span class="badge-missing">{T('Не установлена', 'Not installed')}</span>{/if}
+											{#if p.asrCatalog?.selected === variant.id && variant.installed}<span class="badge-selected">{T('Выбрана', 'Selected')}</span>{:else if variantDownloading(variant)}<span class="badge-progress">{T('Загрузка…', 'Downloading…')}</span>{:else if variant.installed}<span class="badge-installed">{T('Установлена', 'Installed')}</span>{:else}<span class="badge-missing">{T('Не установлена', 'Not installed')}</span>{/if}
 										</div>
 										{#if variant.recommended_use}<p class="variant-purpose">{modelDescription(variant.id, locale, variant.recommended_use)}</p>{/if}
 										<small class="variant-meta">{formatSize(variant.total_bytes)} {T('на диске', 'on disk')}{#if variant.vram_hint_mb}{' · ~'}{formatMb(variant.vram_hint_mb)} VRAM · {T('оценка', 'estimate')}{/if}</small>
@@ -337,7 +338,7 @@
 									<div class="variant-copy">
 										<div class="variant-title">
 											<strong>{variantTitle(variant)}</strong>
-											{#if p.asrCatalog?.selected === variant.id && variant.installed}<span class="badge-selected">{T('Выбрана', 'Selected')}</span>{:else if variantDownloading(variant)}<span class="badge-progress">{T('Загружается', 'Downloading')}</span>{:else if variant.installed}<span class="badge-installed">{T('Установлена', 'Installed')}</span>{:else}<span class="badge-missing">{T('Не установлена', 'Not installed')}</span>{/if}
+											{#if p.asrCatalog?.selected === variant.id && variant.installed}<span class="badge-selected">{T('Выбрана', 'Selected')}</span>{:else if variantDownloading(variant)}<span class="badge-progress">{T('Загрузка…', 'Downloading…')}</span>{:else if variant.installed}<span class="badge-installed">{T('Установлена', 'Installed')}</span>{:else}<span class="badge-missing">{T('Не установлена', 'Not installed')}</span>{/if}
 										</div>
 										{#if variant.recommended_use}<p class="variant-purpose">{modelDescription(variant.id, locale, variant.recommended_use)}</p>{/if}
 										<small class="variant-meta">{formatSize(variant.total_bytes)} {T('на диске', 'on disk')}{#if variant.vram_hint_mb}{' · ~'}{formatMb(variant.vram_hint_mb)} VRAM · {T('оценка', 'estimate')}{/if}</small>
@@ -371,7 +372,7 @@
 									{#if vramPercent != null}<span class="gpu-mem-label">{T('Память GPU', 'GPU memory')} · {formatMb(vramUsed)} / {formatMb(gpu?.total_vram_mb)}</span>{/if}
 								</div>
 								{#if vramPercent != null}
-									<div class="mem-meter" role="img" aria-label={T(`Занято ${vramPercent}% памяти GPU`, `${vramPercent}% of GPU memory in use`)}><span style={`width:${vramPercent}%`}></span></div>
+									<div class="mem-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={vramPercent} aria-label={T('Память GPU', 'GPU memory')}><span style={`width:${vramPercent}%`}></span></div>
 								{/if}
 								<div class="gpu-facts">
 									{#if gpu?.total_vram_mb != null}<span>{T('Свободно', 'Free')}: <strong>{formatMb(gpu.free_vram_mb)}</strong> {T('из', 'of')} {formatMb(gpu.total_vram_mb)}</span>{/if}
@@ -385,7 +386,7 @@
 						{:else}
 							<p class="hint" role="status">{T('Проверка состояния GPU…', 'Checking GPU status…')}</p>
 						{/if}
-						<div class="runtime-status-list" aria-label={T('Состояние компонентов', 'Component status')}>
+						<div class="runtime-status-list" role="group" aria-label={T('Состояние компонентов', 'Component status')}>
 							{#each [{ key: 'cuda', name: 'CUDA 13 + cuDNN 9', state: cudaState() }, { key: 'directml', name: 'DirectML', state: directmlState() }, { key: 'sidecar', name: 'onnx-asr sidecar', state: sidecarState() }] as row (row.key)}
 								<div class="runtime-status-row" class:verified={row.state.tone === 'verified'} class:attention={row.state.tone === 'attention'} class:unavailable={row.state.tone === 'unavailable'}>
 									<span class="state-dot" aria-hidden="true"></span>

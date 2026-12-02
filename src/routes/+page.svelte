@@ -277,6 +277,7 @@
 	let asrCatalogError = $state('');
 	let asrAction = $state('');
 	let asrDownloadPending = $state(false);
+	let asrDownloadVariant = $state('');
 
 	type DeviceMode = 'auto' | 'gpu_only' | 'cpu_only';
 	type PreferredGpuProvider = 'auto' | 'cuda' | 'direct_ml';
@@ -625,6 +626,7 @@
 				await refreshAsrCatalog();
 			} else {
 				await invoke('download_model', { variant: variant.id });
+				asrDownloadVariant = variant.id;
 				asrDownloadPending = true;
 			}
 		} catch (cause) { asrCatalogError = String(cause); }
@@ -1857,6 +1859,7 @@
 				model = await invoke<typeof model>('model_status');
 				if (asrDownloadPending && !model.downloading) {
 					asrDownloadPending = false;
+					asrDownloadVariant = '';
 					asrCatalogError = model.error ?? '';
 					if (summarySettingsOpen) void refreshAsrCatalog();
 				}
@@ -2386,7 +2389,7 @@
 		onsave={() => void saveSettings()}
 		{theme} {setTheme}
 		{shortcutSupported} {browserMode} bind:shortcutValue {shortcutBusy} {shortcutActive} {shortcutEnabled} {shortcutError} {setRecordShortcut}
-		bind:wsSettings bind:sentenceView {asrCatalogLoading} {asrCatalog} {asrAction} {asrDownloadPending} {model} {recording} {finalizing} {asrCatalogError}
+		bind:wsSettings bind:sentenceView {asrCatalogLoading} {asrCatalog} {asrAction} {asrDownloadPending} {asrDownloadVariant} {model} {recording} {finalizing} {asrCatalogError}
 		useAsrVariant={(variant) => void useAsrVariant(variant)}
 		cancelModelDownload={() => void invoke('cancel_model_download')}
 		bind:gpuStatus {deviceConfig} {updateDeviceConfig} {cudaInstalling} {cudaProgress} {cudaError} {sidecarStatus} {sidecarInstalling} {sidecarProgress} {sidecarError}
