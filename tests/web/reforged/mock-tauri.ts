@@ -329,15 +329,20 @@ export async function installReforgedMock(page: Page, options: MockOptions = {})
 				stopping: false,
 				failure: null as string | null,
 				stopCalls: 0,
-				startedMs: 0
+				startedMs: 0,
+				// Model status is polled independently of the recorder; tests force
+				// it to fail or hang to prove it cannot starve finalization.
+				modelStatusMode: 'ok' as 'ok' | 'fail' | 'hang'
 			};
 			w.__reforged_live = {
 				/** Simulate a native capture failure on the next live_status poll. */
 				fail(message: string): void { live.failure = message; },
 				/** Mark the native auto-stop as finished (live_finalizing false). */
 				settle(): void { live.stopping = false; },
+				/** Make the next and following model_status polls fail or hang. */
+				modelStatus(mode: 'ok' | 'fail' | 'hang'): void { live.modelStatusMode = mode; },
 				snapshot(): any { return { ...live }; },
-				reset(): void { live.started = false; live.stopping = false; live.failure = null; live.stopCalls = 0; live.startedMs = 0; }
+				reset(): void { live.started = false; live.stopping = false; live.failure = null; live.stopCalls = 0; live.startedMs = 0; live.modelStatusMode = 'ok'; }
 			};
 
 			const internals = {
@@ -489,6 +494,8 @@ export async function installReforgedMock(page: Page, options: MockOptions = {})
 							return null;
 						}
 						case 'model_status':
+							if (live.modelStatusMode === 'fail') throw new Error('model status unavailable');
+							if (live.modelStatusMode === 'hang') return new Promise(() => {});
 							return { installed: true, downloading: false, downloaded_bytes: 640_000_000, total_bytes: 640_000_000, error: null };
 						case 'start_live': {
 							live.started = true;

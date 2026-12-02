@@ -131,7 +131,11 @@ export const live = {
 	settle(page: Page): Promise<void> {
 		return page.evaluate(() => (window as any).__reforged_live.settle());
 	},
-	snapshot(page: Page): Promise<{ started: boolean; stopping: boolean; failure: string | null; stopCalls: number; startedMs: number }> {
+	/** Force model_status polling to fail or hang independently of the recorder. */
+	modelStatus(page: Page, mode: 'ok' | 'fail' | 'hang'): Promise<void> {
+		return page.evaluate((next: 'ok' | 'fail' | 'hang') => (window as any).__reforged_live.modelStatus(next), mode);
+	},
+	snapshot(page: Page): Promise<{ started: boolean; stopping: boolean; failure: string | null; stopCalls: number; startedMs: number; modelStatusMode: 'ok' | 'fail' | 'hang' }> {
 		return page.evaluate(() => (window as any).__reforged_live.snapshot());
 	}
 };

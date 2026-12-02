@@ -1880,6 +1880,7 @@
 			return () => { window.clearInterval(timer); replayController?.abort(); if (replayEngine) void replayEngine.cancel(''); if (browserAudioUrl) URL.revokeObjectURL(browserAudioUrl); };
 		}
 		let refreshing = false;
+		let modelStatusInFlight = false;
 		const unlistenUpload = listen<NonNullable<typeof driveUploadProgress>>('drive-upload-progress', (event) => driveUploadProgress = event.payload);
 		void invoke<string | null>('installed_summary_model').then((path) => { managedGgufPath = path; if (path && !ggufPath) ggufPath = path; }).catch(() => {});
 		void invoke<boolean>('google_drive_connected').then((connected) => googleConnected = connected).catch(() => {});
@@ -1926,14 +1927,24 @@
 		const interval = window.setInterval(poll, 1500);
 		const liveInterval = window.setInterval(async () => {
 			uiNow = Date.now();
+			// Model status is independent of the live recorder. Awaiting it in the
+			// capture-poll critical path let a failed or hung model_status starve
+			// live_finalizing/live_status; a stale `finalizing` then kept the Record
+			// button disabled and blocked the next capture. Poll it out of band,
+			// one request at a time so a hung call cannot pile up.
+			if (!modelStatusInFlight) {
+				modelStatusInFlight = true;
+				void invoke<typeof model>('model_status').then((next) => {
+					model = next;
+					if (asrDownloadPending && !next.downloading) {
+						asrDownloadPending = false;
+						asrDownloadVariant = '';
+						asrCatalogError = next.error ?? '';
+						if (summarySettingsOpen) void refreshAsrCatalog();
+					}
+				}).catch(() => {}).finally(() => { modelStatusInFlight = false; });
+			}
 			try {
-				model = await invoke<typeof model>('model_status');
-				if (asrDownloadPending && !model.downloading) {
-					asrDownloadPending = false;
-					asrDownloadVariant = '';
-					asrCatalogError = model.error ?? '';
-					if (summarySettingsOpen) void refreshAsrCatalog();
-				}
 				finalizing = await invoke<boolean>('live_finalizing');
 				if (!recording) return;
 				const status = await invoke<{ microphone_level: number; system_level: number; model_ready: boolean; paused: boolean; error?: string; microphone_capture_state?: string; system_capture_state?: string } | null>('live_status');
