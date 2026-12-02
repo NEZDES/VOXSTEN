@@ -26,3 +26,5 @@ foreach ($artifact in $artifacts) {
     Move-Item -Force $partial $path
 }
 & "$PSScriptRoot/verify-models.ps1" -ModelDirectory $ModelDirectory
+# The runtime requires this marker in addition to the verified model bytes.
+Set-Content -LiteralPath (Join-Path $ModelDirectory '.verified') -Value 'verified' -Encoding Ascii
