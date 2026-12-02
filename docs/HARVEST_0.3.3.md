@@ -48,3 +48,26 @@
 
 Атрибуция: код upstream используется под MIT, copyright kwexz сохранён; в перенесённых файлах
 указано происхождение.
+
+## Проверка (Windows x64, ZPK-I1)
+
+| Проверка | Результат |
+| --- | --- |
+| `cargo check --lib` | exit 0 |
+| `cargo test --lib` | **319 passed, 0 failed, 18 ignored** |
+| `npm run check` | 0 errors, 0 warnings |
+| `npx vitest run` | **123/123** |
+| `npm run build` | ok |
+| E2E-гейт `playwright.reforged.config.ts` | **12/12** (RU/EN × dark/light, 390px, настройки, плеер, экспорт) |
+| Нативный запуск собранного `voxsten.exe` | WebView2 поднимается, БД создаётся в изолированном профиле |
+| Нативная миграция архивов | `mixed.ogg` → `mixed-20240101-120000.ogg`, `tracks.json` → `tracks-20240101-120000.json`, пути в БД пересчитаны, дорожки не тронуты |
+| Целостность данных | `backup_blocks` roundtrip, обнаружение повреждения, прерванное восстановление не меняет источник; `PRAGMA quick_check` в проверке копии |
+| Обратная совместимость | старый base64 в саммари читается после переоткрытия; манифест v1 восстанавливается; старые архивы мигрируют идемпотентно |
+
+### Что не входит в гейт
+
+Унаследованные от upstream веб-спеки (`tests/web/application.spec.ts`, `layout.spec.ts`,
+`tree.spec.ts`, `transcript-actions.spec.ts`, `summary-settings-reload.spec.ts`) написаны под
+DOM до REFORGED: ожидают единственный `header`, aria-label «Expand folder» и англоязычные
+вкладки настроек. В 0.3.3 они дают 30/43 (12 падений на селекторах, не на логике); гейтом
+служит `playwright.reforged.config.ts`. Это известное ограничение, а не регрессия 0.3.3.
