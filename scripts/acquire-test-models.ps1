@@ -6,8 +6,13 @@ $ErrorActionPreference = 'Stop'
 if (-not $AllowDownload) { throw 'Explicit -AllowDownload required (227 MB)' }
 $source = Get-Content -Raw (Join-Path $PSScriptRoot '../src-tauri/src/model_manager.rs')
 $pattern = 'name: "([^"]+)",\s+url: "([^"]+)",\s+bytes: ([\d_]+),\s+sha256: "([a-f0-9]+)"'
-$artifacts = [regex]::Matches($source, $pattern)
-if ($artifacts.Count -ne 3) { throw 'Expected exactly three pinned model artifacts' }
+$required = @('v3_e2e_ctc.int8.onnx', 'v3_e2e_ctc_vocab.txt', 'silero_vad.onnx')
+$pins = [regex]::Matches($source, $pattern)
+$artifacts = foreach ($name in $required) {
+    $matchesForName = @($pins | Where-Object { $_.Groups[1].Value -ceq $name })
+    if ($matchesForName.Count -ne 1) { throw "Expected exactly one pinned artifact for $name" }
+    $matchesForName[0]
+}
 New-Item -ItemType Directory -Force $ModelDirectory | Out-Null
 foreach ($artifact in $artifacts) {
     $name = $artifact.Groups[1].Value
