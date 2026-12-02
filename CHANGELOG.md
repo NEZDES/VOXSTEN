@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.3.3 · HARVEST · 2026-12-02
+
+Селективный перенос полезных возможностей GigaAM Desktop (v0.2.1 → v0.2.3) без слепого merge.
+Собственное ядро, REFORGED-интерфейс, OAuth на этапе сборки, CUDA/DirectML и sidecar сохранены.
+
+### Изменения
+
+- **Резервная копия всей библиотеки в Google Drive:** одна актуальная копия рабочего каталога —
+  звук, импорт, изображения заметок, база и структура библиотеки. Ручное и автоматическое
+  сохранение, прогресс рядом с копиями записей, неизменённые файлы пропускаются, файлы больше
+  8 МиБ дозагружаются после обрыва.
+- **Проверяемое восстановление:** копия собирается и проверяется в отдельном каталоге
+  (контрольные суммы, `PRAGMA quick_check`, пересчёт путей), заменяет библиотеку только после
+  подтверждения и перезапуска; прежние файлы остаются для отката.
+- **Заметки к записи:** отдельная вкладка «Заметки» с визуальным редактором, вставкой изображений
+  и автосохранением; заметки не пересекаются с расшифровкой и саммари.
+- **Изображения как файлы:** вставленные картинки хранятся в `images/` по SHA-256 вместо base64 в
+  тексте и попадают в резервную копию. Ранее сохранённый base64 остаётся читаемым.
+- **Имена спикеров в экспорте:** переименованные говорящие попадают в TXT, SRT и VTT; для
+  безымянных сохраняется прежняя метка дорожки.
+- **Повторные сессии в одной папке:** архивы получают имена `microphone-<метка>` /
+  `tracks-<метка>.json` / `mixed-<метка>.<ext>`, старые архивы мигрируют при запуске, поэтому
+  вторая запись больше не перезаписывает микс первой.
+- **Точность смешивания:** исправлено дробное смещение дорожек при потоковом микшировании
+  (смещение теряло доли секунды).
+- **Надёжность:** `rusqlite` собран с `backup` для согласованного снимка базы; согласованный
+  снимок читается отдельным read-only соединением, рабочая база не блокируется.
+
+### Ограничения
+
+- Резервная копия односторонняя; удаление старых объектов на Диске не автоматизировано.
+- Дозагрузка проверена на имитации Drive; живой аккаунт Google в этой сборке не проверялся.
+- Сборка не подписана; SmartScreen может показать предупреждение.
+
+### English
+
+Selective harvest of GigaAM Desktop capabilities (v0.2.1 → v0.2.3) without a blind merge. Our core,
+REFORGED interface, build-time OAuth, CUDA/DirectML and the sidecar are preserved.
+
+- **Whole-library Google Drive backup:** one current copy of the working folder — audio, imports,
+  note images, database and library structure. Manual and automatic saves, progress next to the
+  recording snapshots, unchanged files skipped, files above 8 MiB resume after an interruption.
+- **Verified restore:** the copy is assembled and verified in a separate folder (checksums,
+  `PRAGMA quick_check`, path rebasing) and replaces the library only after confirmation and restart;
+  previous files are kept for rollback.
+- **Recording notes:** a separate Notes tab with a visual editor, image insertion and autosave; notes
+  never collide with the transcript or the summary.
+- **Images as files:** pasted pictures are stored in `images/` by SHA-256 instead of base64 in the
+  text and are included in the backup. Previously stored base64 stays readable.
+- **Speaker names in exports:** renamed speakers appear in TXT, SRT and VTT; unnamed speakers keep
+  the previous track label.
+- **Repeated sessions in one folder:** archives use `microphone-<stamp>` / `tracks-<stamp>.json` /
+  `mixed-<stamp>.<ext>`, older archives migrate at startup, so a second recording no longer
+  overwrites the first mix.
+- **Mixing accuracy:** fractional track offsets are preserved in streaming mixing.
+- **Reliability:** `rusqlite` is built with `backup` for a consistent database snapshot; the snapshot
+  is read through a separate read-only connection and never blocks the live database.
+
 ## 0.3.2 · REFORGED · 2026-12-02
 
 Interface release. Recognition core, Flutter sources and Android targets are unchanged.
