@@ -39,13 +39,21 @@ pub fn export(
                     let speaker = segment
                         .speaker_id
                         .as_deref()
+                        .filter(|name| !name.trim().is_empty())
                         .map(|s| format!(" **{s}**:"))
                         .unwrap_or_default();
+                    // A named speaker is already the label; avoid repeating it
+                    // through the track fallback.
+                    let body = if speaker.is_empty() {
+                        labeled_text(segment, multi_source)
+                    } else {
+                        segment.text.clone()
+                    };
                     format!(
                         "- `[{}]`{} {}",
                         timestamp(segment.start_seconds, '.'),
                         speaker,
-                        labeled_text(segment, multi_source)
+                        body
                     )
                 })
                 .collect::<Vec<_>>()
@@ -82,6 +90,13 @@ pub fn export(
 }
 
 fn labeled_text(segment: &TranscriptSegment, multi_source: bool) -> String {
+    if let Some(speaker) = segment
+        .speaker_id
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+    {
+        return format!("{speaker}: {}", segment.text);
+    }
     if !multi_source {
         return segment.text.clone();
     }
@@ -177,6 +192,46 @@ mod tests {
             export(&segments, ExportFormat::Srt)
                 .unwrap()
                 .contains("Микрофон: Привет")
+        );
+    }
+
+    #[test]
+    fn renamed_speakers_are_exported_for_all_text_formats() {
+        let mut segments = segments();
+        segments[0].speaker_id = Some("Анна".into());
+        for format in [ExportFormat::Txt, ExportFormat::Srt, ExportFormat::Vtt] {
+            assert!(
+                export(&segments, format)
+                    .unwrap()
+                    .contains("Анна: Привет"),
+                "speaker missing from text export"
+            );
+        }
+        let markdown = export(&segments, ExportFormat::Markdown).unwrap();
+        assert!(markdown.contains("**Анна**: Привет"));
+        assert!(!markdown.contains("Анна: Анна"), "speaker label duplicated");
+    }
+
+    #[test]
+    fn blank_speaker_falls_back_to_track_label() {
+        let mut segments = segments();
+        segments[0].speaker_id = Some("   ".into());
+        segments[0].source_track = SourceTrack::Microphone;
+        segments.push(
+            TranscriptSegment::new(
+                "tx",
+                1,
+                68.0,
+                69.0,
+                "Ответ".into(),
+                SourceTrack::System,
+                SegmentState::Final,
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            export(&segments, ExportFormat::Txt).unwrap(),
+            "[00:01:05.125] Микрофон: Привет\n[00:01:08.000] Система: Ответ"
         );
     }
 }

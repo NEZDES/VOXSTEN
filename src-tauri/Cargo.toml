@@ -1,6 +1,6 @@
 [package]
 name = "gigaam-desktop"
-version = "0.3.2"
+version = "0.3.3"
 description = "VOXSTEN by NZDS/SOFTWARE: local-first speech transcription"
 authors = []
 license = "MIT"
@@ -61,7 +61,7 @@ hound = "3.5"
 libloading = "0.9"
 ndarray = "0.17"
 rubato = "0.16"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.37", features = ["bundled", "backup"] }
 rustfft = "6.4"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

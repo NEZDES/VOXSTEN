@@ -23,6 +23,7 @@
 	import AsrCompare from '#lib/AsrCompare.svelte';
 	import MarkdownEditor from '#lib/MarkdownEditor.svelte';
 	import { drivePresence } from '#lib/drive-presence.ts';
+	import LibraryBackupPanel from '#lib/ui/LibraryBackupPanel.svelte';
 	import { driveFolders } from '#lib/drive-folders.ts';
 	import { savedRecordingFormat, saveRecordingFormat, DEFAULT_RECORDING_FORMAT } from '#lib/recording-format.ts';
 	import { mergeBrowserOrganization } from '#lib/browser-storage.ts';
@@ -424,7 +425,7 @@
 	let externalSttApiKey = $state('');
 	let externalSttModels = $state<string[]>([]);
 	let externalSttBusy = $state(false);
-	let inspectorTab = $state<'text' | 'summary' | 'proofread'>('text');
+	let inspectorTab = $state<'text' | 'summary' | 'proofread' | 'notes'>('text');
 	let proofreadText = $state('');
 	let proofreadFor = $state('');
 	let proofreadBusy = $state(false);
@@ -1894,9 +1895,51 @@
 		});
 		return () => { window.clearInterval(interval); window.clearInterval(liveInterval); void unlisten.then((stop) => stop()); void unlistenUpload.then((stop) => stop()); void unlistenShortcut.then((stop) => stop?.()); void unlistenTrayCapture.then((stop) => stop?.()); void unlistenProcessExit.then((stop) => stop?.()); void unlistenFinished.then((stop) => stop?.()); };
 	});
-	function switchInspector(tab: 'text' | 'summary' | 'proofread') {
+	function switchInspector(tab: 'text' | 'summary' | 'proofread' | 'notes') {
 		inspectorTab = tab;
 		summaryMode = tab === 'summary';
+		if (tab === 'notes' && selected) void loadNotes(selected.id);
+	}
+
+	// Per-recording notes: Markdown with pasted images, saved independently of
+	// the transcript and the summary so neither can overwrite the other.
+	let notesText = $state('');
+	let notesDraft = $state('');
+	let notesFor = $state('');
+	let notesEditing = $state(false);
+	let notesSaving = $state(false);
+	let notesError = $state('');
+	let notesTimer: ReturnType<typeof setTimeout> | undefined;
+	async function loadNotes(id: string) {
+		if (browserMode || notesFor === id) return;
+		notesError = '';
+		try {
+			const text = await invoke<string>('load_comments', { id });
+			if (selected?.id !== id) return;
+			notesText = text;
+			notesFor = id;
+		} catch (cause) { notesError = String(cause); }
+	}
+	function scheduleNotesSave(value: string) {
+		notesText = value;
+		if (!selected) return;
+		const id = selected.id;
+		clearTimeout(notesTimer);
+		notesTimer = setTimeout(() => void persistNotes(id, value), 900);
+	}
+	async function persistNotes(id: string, value: string) {
+		notesSaving = true;
+		notesError = '';
+		try { await invoke('save_comments', { id, text: value }); }
+		catch (cause) { notesError = String(cause); }
+		finally { notesSaving = false; }
+	}
+	async function commitNotes() {
+		if (!selected) return;
+		clearTimeout(notesTimer);
+		await persistNotes(selected.id, notesDraft);
+		notesText = notesDraft;
+		notesEditing = false;
 	}
 
 	function wordCount(list: Segment[]): number {
@@ -2194,6 +2237,7 @@
 						{#if !browserMode}
 							<button type="button" class:active={inspectorTab === 'summary' || summaryMode} onclick={() => switchInspector('summary')}>{locale === 'ru' ? 'Саммари' : 'Summary'}</button>
 							<button type="button" class:active={inspectorTab === 'proofread' && !summaryMode} onclick={() => switchInspector('proofread')}>{locale === 'ru' ? 'Корректура' : 'Proofread'}</button>
+							<button type="button" class:active={inspectorTab === 'notes' && !summaryMode} onclick={() => switchInspector('notes')}>{locale === 'ru' ? 'Заметки' : 'Notes'}</button>
 						{/if}
 					</div>
 					<div class="document-meta">
@@ -2263,6 +2307,19 @@
 								{:else}<button class="summary-edit-target" title={locale === 'ru' ? 'Редактировать саммари' : 'Edit summary'} onclick={() => { summaryDraft = summaryText; summaryEditing = true; }}><SummaryView text={summaryText} /></button>{/if}
 							{:else if !summaryBusy}<p>{locale === 'ru' ? 'Нажмите «Суммаризовать», чтобы создать саммари.' : 'Press Summarize to create a summary.'}</p>{/if}
 						{/if}
+					{:else if inspectorTab === 'notes'}
+						<div class="notes-pane">
+							<p class="hint">{locale === 'ru' ? 'Заметки хранятся отдельно от расшифровки и саммари. Вставленные изображения сохраняются как файлы библиотеки и попадают в резервную копию.' : 'Notes are stored separately from the transcript and summary. Pasted images are saved as library files and included in the backup.'}</p>
+							{#if notesEditing}
+								<div class="summary-edit-workspace"><MarkdownEditor bind:value={notesDraft} onchange={(value) => scheduleNotesSave(value)} />
+									<div class="edit-actions"><button class="primary summary-save" disabled={notesSaving} onclick={() => void commitNotes()}>{locale === 'ru' ? 'Сохранить' : 'Save'}</button><button class="ghost" onclick={() => notesEditing = false}>{t.cancel}</button>{#if notesSaving}<span class="hint">{locale === 'ru' ? 'Сохранение…' : 'Saving…'}</span>{/if}</div></div>
+							{:else if notesText}
+								<button class="summary-edit-target" title={locale === 'ru' ? 'Редактировать заметки' : 'Edit notes'} onclick={() => { notesDraft = notesText; notesEditing = true; }}><SummaryView text={notesText} /></button>
+							{:else}
+								<button class="primary" onclick={() => { notesDraft = notesText; notesEditing = true; }}>{locale === 'ru' ? 'Добавить заметку' : 'Add a note'}</button>
+							{/if}
+							{#if notesError}<p role="alert">{notesError}</p>{/if}
+						</div>
 					{:else if inspectorTab === 'proofread'}
 						<div class="proofread-pane">
 							<div class="proofread-head">
@@ -2357,6 +2414,10 @@
 			{#if googleUploading}<p role="status">{locale === 'ru' ? 'Подготовка к отправке' : 'Preparing upload'}: {driveTransferLabel} <progress></progress></p>{/if}
 			{#if driveQueue.uploading || driveQueue.pending}<p role="status">{locale === 'ru' ? 'Очередь Drive' : 'Drive queue'}: {driveQueue.uploading} / {driveQueue.pending} <progress></progress></p>{/if}
 			{#if driveQueue.uploading && driveUploadProgress}{@const uploadPercent = driveUploadProgress.total > 0 ? Math.min(99, Math.floor(100 * driveUploadProgress.bytes / driveUploadProgress.total)) : 0}<p role="status">{items.find((item) => item.id === driveUploadProgress?.recording)?.source_filename ?? ''} · {driveUploadProgress.phase === 'verifying' ? (locale === 'ru' ? 'Проверка' : 'Verifying') : (locale === 'ru' ? 'Подготовлено к отправке' : 'Read for upload')} <progress max="100" value={uploadPercent}></progress> {uploadPercent}%</p>{/if}
+			{#if !browserMode}
+				<LibraryBackupPanel connected={googleConnected} {locale} onnotify={(message) => notify(message)} />
+				<h2 class="drive-section-title">{locale === 'ru' ? 'Копии записей' : 'Recording snapshots'}</h2>
+			{/if}
 			<p>{locale === 'ru' ? 'Восстановление создаёт отдельную локальную копию, не заменяя текущие правки. Удаление локальной записи не удаляет её копии в Drive.' : 'Restore creates a separate local copy without replacing current edits. Deleting a local recording does not delete its Drive backups.'}</p>
 			{#if driveLoading}<p role="status">{driveDownloadProgress?.phase === 'verifying' ? (locale === 'ru' ? 'Проверка целостности' : 'Verifying integrity') : driveDownloadProgress?.phase === 'verified' ? (locale === 'ru' ? 'Дорожка проверена' : 'Track verified') : (locale === 'ru' ? 'Загрузка и проверка…' : 'Loading and verifying…')} {driveTransferLabel} {#if driveDownloadProgress?.total}{@const downloadPercent = driveDownloadProgress.phase === 'verified' ? 100 : Math.min(99, Math.floor(100 * driveDownloadProgress.downloaded / driveDownloadProgress.total))}<progress max="100" value={downloadPercent}></progress> {downloadPercent}% · {driveDownloadProgress.track + 1}/{driveDownloadProgress.tracks}{:else}<progress></progress>{/if}</p>
 			{:else if driveDiscoveryError}<p role="alert">{driveDiscoveryError}</p>
@@ -2842,6 +2903,7 @@
 	}
 	.edit-actions { display: flex; gap: 8px; margin-top: 6px; }
 	.proofread-pane { display: grid; gap: 10px; }
+	.notes-pane { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
 	.proofread-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 
 	footer {
@@ -2918,6 +2980,7 @@
 
 	.drive-page { position: fixed; inset: 54px 0 0; overflow: auto; background: var(--bg); padding: 28px clamp(20px, 5vw, 72px); z-index: 40; }
 	.drive-page-content { max-width: 980px; margin: 0 auto; display: grid; gap: 12px; }
+	.drive-section-title { margin: 18px 0 0; font: 500 13px var(--sans); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
 	.drive-columns, .drive-row { display: grid; grid-template-columns: 1fr 100px 160px; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); }
 
 
