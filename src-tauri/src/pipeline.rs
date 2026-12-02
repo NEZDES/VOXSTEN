@@ -1718,16 +1718,15 @@ fn trace_create_file(path: &Path) -> std::io::Result<fs::File> {
     Ok(file)
 }
 
-/// Create a directory if it does not exist, reject symlinks, and pin private
-/// permissions. Never follows an existing symlink and never widens access.
+/// Create a directory if it does not exist. Leave existing permissions alone;
+/// the freshly created run subdirectory is restricted separately.
 fn trace_prepare_dir(path: &Path) -> std::io::Result<()> {
     trace_no_symlink_ancestors(path)?;
     match fs::create_dir(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error),
+        Ok(()) => trace_restrict_dir(path),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
+        Err(error) => Err(error),
     }
-    trace_restrict_dir(path)
 }
 
 /// Create the configured trace directory if needed (never following a
@@ -2050,10 +2049,6 @@ fn live_input_trace_from_env(
             dir_raw.display(),
             canonical_base.display()
         );
-        return None;
-    }
-    if let Err(error) = trace_prepare_dir(&dir_raw) {
-        eprintln!("asr input trace: disabled; cannot prepare trace dir: {error}");
         return None;
     }
     let pcm_enabled = trace_env_truthy("VOXSTEN_ASR_INPUT_TRACE_PCM");
