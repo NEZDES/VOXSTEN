@@ -1130,17 +1130,17 @@ impl LiveScanner {
         &self.samples_16k
     }
 
-    /// Live capture: sync with the current capture buffer (`base_in` is its
-    /// absolute base). Capture buffers are cumulative, so only the span after
-    /// `fed_in` is new.
+    /// Append a live capture slice starting at absolute input index `base_in`.
+    /// The slice may overlap already fed input or contain only the new tail.
+    /// Its start is NOT an eviction boundary for this scanner: resampled audio
+    /// belongs to the scanner until emission/discard or its own memory cap.
+    /// Slice starts must be monotonic within a stream; a rewind or a true gap
+    /// resets the resampler and VAD rather than joining discontinuous audio.
     pub fn push(&mut self, samples_in: &[f32], base_in: usize) -> Result<()> {
-        if base_in < self.last_base_in {
+        if base_in < self.last_base_in || base_in > self.fed_in {
             *self = Self::with_input_rate(self.input_rate)?;
-        }
-        if base_in > self.abs0_in {
-            let drop_16k = (base_in - self.abs0_in).saturating_mul(SAMPLE_RATE) / self.input_rate;
-            self.drop_front_16k(drop_16k);
-            self.fed_in = self.fed_in.max(base_in);
+            self.abs0_in = base_in;
+            self.fed_in = base_in;
         }
         self.last_base_in = base_in;
         let fresh_offset = self.fed_in.saturating_sub(base_in);
@@ -2989,7 +2989,30 @@ mod tests {
     }
 
     #[test]
-    fn live_scanner_handles_capture_trim() {
+    fn live_scanner_tail_polls_preserve_unsettled_pcm() {
+        let input = sine_48k(288_000);
+        let mut whole = LiveScanner::new().unwrap();
+        whole.push(&input, 0).unwrap();
+        let mut polled = LiveScanner::new().unwrap();
+        for end in (48_000..=input.len()).step_by(48_000) {
+            let from = polled.fed_input();
+            polled.push(&input[from..end], from).unwrap();
+            polled.set_test_probs(usize::MAX);
+            // An idle poll must not evict an unfinished utterance either.
+            let before = polled.samples_16k().to_vec();
+            polled.push(&[], polled.fed_input()).unwrap();
+            assert_eq!(polled.samples_16k().len(), before.len());
+            assert!(polled.samples_16k() == before, "idle poll changed PCM");
+            assert_eq!(polled.abs0_input(), 0, "poll discarded unsettled speech");
+        }
+        whole.finish().unwrap();
+        polled.finish().unwrap();
+        assert_eq!(polled.fed_input(), input.len());
+        assert!(polled.samples_16k() == whole.samples_16k(), "tail polling changed PCM");
+    }
+
+    #[test]
+    fn live_scanner_keeps_consumed_audio_after_capture_trim() {
         let input = sine_48k(96_000);
         let mut scanner = LiveScanner::new().unwrap();
         scanner.push(&input, 0).unwrap();
@@ -2999,16 +3022,51 @@ mod tests {
         assert!(before > 16_000);
         scanner.push(&input[48_000..], 48_000).unwrap();
         assert_eq!(scanner.fed_input(), 96_000);
-        // drops are quantized to whole VAD frames: abs0 lands within one
-        // frame (512 samples = 1536 input samples) of the capture base, and
-        // the sample/probability/absolute-time mapping stays exact.
-        assert!((48_000i64 - scanner.abs0_input() as i64).abs() <= 1536);
-        assert_eq!(
-            before - scanner.samples_16k().len(),
-            scanner.abs0_input() / 3
-        );
+        // Capture evicted samples already owned by the scanner. Resending
+        // the retained capture span must neither lose nor duplicate them.
+        assert_eq!(scanner.abs0_input(), 0);
+        assert_eq!(scanner.samples_16k().len(), before);
         scanner.push(&input[48_000..], 48_000).unwrap();
         assert_eq!(scanner.fed_input(), 96_000);
+    }
+
+    #[test]
+    fn live_scanner_restarts_resampling_and_vad_at_true_gap() {
+        let input = sine_48k(288_000);
+        let mut scanner = LiveScanner::new().unwrap();
+        scanner.push(&input[..96_000], 0).unwrap();
+        scanner.set_test_probs(usize::MAX);
+        scanner.vad_state.fill(1.0);
+        scanner.vad_context.fill(1.0);
+        // These input samples were evicted before the scanner consumed them.
+        scanner.push(&input[144_000..192_000], 144_000).unwrap();
+        let mut fresh = LiveScanner::new().unwrap();
+        fresh.push(&input[144_000..192_000], 0).unwrap();
+        assert_eq!(scanner.abs0_input(), 144_000);
+        assert_eq!(scanner.fed_input(), 192_000);
+        assert_eq!(scanner.samples_16k(), fresh.samples_16k());
+        assert!(scanner.vad_probs.is_empty());
+        assert!(scanner.vad_state.iter().all(|value| *value == 0.0));
+        assert!(scanner.vad_context.iter().all(|value| *value == 0.0));
+        scanner.push(&input[192_000..240_000], 192_000).unwrap();
+        assert_eq!(scanner.abs0_input(), 144_000);
+        assert_eq!(scanner.fed_input(), 240_000);
+    }
+
+    #[test]
+    fn live_scanner_tail_polls_remain_bounded() {
+        let input = sine_48k(48_000);
+        let mut scanner = LiveScanner::new().unwrap();
+        for _ in 0..50 {
+            scanner.push(&input, scanner.fed_input()).unwrap();
+            scanner.set_test_probs(usize::MAX);
+        }
+        let window = scanner.samples_16k().len();
+        // Whole VAD frames are discarded, so allow one frame of rounding.
+        assert!(window <= LIVE_SCAN_MAX_16K_SAMPLES + VAD_FRAME);
+        assert!(window >= LIVE_SCAN_MAX_16K_SAMPLES - VAD_FRAME);
+        let expected = scanner.fed_input() - window * 3;
+        assert!(scanner.abs0_input().abs_diff(expected) <= VAD_FRAME * 3);
     }
 
     #[test]
