@@ -70,4 +70,6 @@
 `tree.spec.ts`, `transcript-actions.spec.ts`, `summary-settings-reload.spec.ts`) написаны под
 DOM до REFORGED: ожидают единственный `header`, aria-label «Expand folder» и англоязычные
 вкладки настроек. В 0.3.3 они дают 30/43 (12 падений на селекторах, не на логике); гейтом
-служит `playwright.reforged.config.ts`. Это известное ограничение, а не регрессия 0.3.3.
+служит `playwright.reforged.config.ts`. Это известное ограничение, а не регрессия 0.3.3:
+ни один коммит 0.3.3 не менял `tests/web/`, и все пять файлов побайтно совпадают с
+upstream v0.2.3, то есть рассчитаны на DOM до REFORGED.
