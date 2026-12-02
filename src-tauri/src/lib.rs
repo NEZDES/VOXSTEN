@@ -13,6 +13,7 @@ pub mod external_asr;
 pub mod live;
 pub mod capture_target;
 pub mod asr_compare;
+pub mod audio_export;
 pub mod record_shortcut;
 pub mod model_manager;
 pub mod pipeline;
@@ -2436,70 +2437,31 @@ fn rename_transcription(
         .map_err(|error| error.to_string())
 }
 
-#[derive(serde::Deserialize)]
-struct TrackOffset {
-    file: String,
-    #[serde(default)]
-    offset_seconds: f64,
-}
-
-#[tauri::command]
-fn mixed_session_audio(id: String, app: tauri::AppHandle) -> Result<String, String> {
+fn session_archive_dir(id: &str, app: &tauri::AppHandle) -> Result<PathBuf, String> {
     if id.is_empty() || id.contains(['/', '\\']) || id.contains("..") {
         return Err("invalid transcription ID".into());
     }
-    let directory = app
+    Ok(app
         .path()
         .app_data_dir()
         .map_err(|error| error.to_string())?
         .join("live")
-        .join(&id);
-    let mut inputs: Vec<PathBuf> = std::fs::read_dir(&directory)
-        .map_err(|error| error.to_string())?
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            matches!(
-                path.extension().and_then(|ext| ext.to_str()),
-                Some("flac" | "wav" | "mp3" | "ogg")
-            ) && !live::is_mixed_archive(path)
-        })
-        .collect();
-    inputs.sort();
-    if inputs.is_empty() {
-        return Err("no archived audio".into());
+        .join(id))
+}
+
+#[tauri::command]
+fn mixed_session_audio(id: String, app: tauri::AppHandle) -> Result<String, String> {
+    let directory = session_archive_dir(&id, &app)?;
+    let tracks = audio_export::archived_track_sources(&directory).map_err(|error| error.to_string())?;
+    if tracks.len() == 1 {
+        return Ok(tracks[0].0.to_string_lossy().into_owned());
     }
-    if inputs.len() == 1 {
-        return Ok(inputs[0].to_string_lossy().into_owned());
-    }
-    let offsets: std::collections::HashMap<String, f64> =
-        live::read_track_manifest(&directory)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Vec<TrackOffset>>(&text).ok())
-            .map(|tracks| {
-                tracks
-                    .into_iter()
-                    .map(|track| (track.file, track.offset_seconds.max(0.0)))
-                    .collect()
-            })
-            .unwrap_or_default();
-    let extension = inputs
+    let extension = tracks
         .first()
-        .and_then(|path| path.extension())
+        .and_then(|(path, _)| path.extension())
         .and_then(|extension| extension.to_str())
         .unwrap_or("wav")
         .to_ascii_lowercase();
-    let tracks: Vec<(PathBuf, f64)> = inputs
-        .into_iter()
-        .map(|path| {
-            let offset = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| offsets.get(name).copied())
-                .unwrap_or(0.0);
-            (path, offset)
-        })
-        .collect();
     // Timestamped names keep repeated sessions in one folder from colliding.
     // The earliest archived track supplies the stamp; the current time is only
     // a fallback, so this path never needs the library lock.
@@ -2540,6 +2502,85 @@ fn mixed_session_audio(id: String, app: tauri::AppHandle) -> Result<String, Stri
         log(&format!("mixed_session_audio ok for {id}"));
     }
     Ok(output.to_string_lossy().into_owned())
+}
+
+#[derive(serde::Serialize)]
+struct AudioExportInfo {
+    path: String,
+    format: String,
+    bytes: u64,
+}
+
+/// Native audio export for the transcript player.
+///
+/// The archives under `live/<id>` stay read-only: the session is mixed into a
+/// scratch file in the app cache, encoded once into the requested container
+/// and atomically renamed onto the user's destination.
+#[tauri::command]
+fn export_session_audio(
+    id: String,
+    format: String,
+    path: String,
+    state: tauri::State<'_, Arc<Mutex<Store>>>,
+    app: tauri::AppHandle,
+) -> Result<AudioExportInfo, String> {
+    let directory = session_archive_dir(&id, &app)?;
+    let format = audio_export::AudioExportFormat::parse(&format)
+        .ok_or("unsupported audio export format (wav, mp3, ogg/opus, flac)")?;
+    let destination = PathBuf::from(path.trim());
+    if !destination.is_absolute() {
+        return Err("export destination must be an absolute path".into());
+    }
+    let record = lock_store(&state)?
+        .get(&id)
+        .map_err(|error| error.to_string())?
+        .ok_or("transcription not found")?;
+
+    let tracks = match audio_export::archived_track_sources(&directory) {
+        Ok(tracks) => tracks,
+        Err(archive_error) => {
+            // File transcriptions have no per-track archive; fall back to the
+            // stored audio path and only report the archive error when neither
+            // source exists.
+            let audio = record
+                .audio_path
+                .clone()
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from)
+                .filter(|path| path.is_file())
+                .or_else(|| {
+                    let source = Path::new(&record.source_path);
+                    source.is_file().then(|| source.to_path_buf())
+                });
+            match audio {
+                Some(path) => vec![(path, 0.0)],
+                None => return Err(archive_error.to_string()),
+            }
+        }
+    };
+
+    let scratch = app
+        .path()
+        .app_cache_dir()
+        .map_err(|error| error.to_string())?
+        .join("audio-export");
+    let protected = directory.is_dir().then_some(directory.as_path());
+    let written = audio_export::export_tracks(audio_export::AudioExport {
+        tracks: &tracks,
+        destination: &destination,
+        format,
+        scratch_dir: &scratch,
+        protected_dir: protected,
+    })
+    .map_err(|error| error.to_string())?;
+    let bytes = std::fs::metadata(&written)
+        .map_err(|error| error.to_string())?
+        .len();
+    Ok(AudioExportInfo {
+        path: written.to_string_lossy().into_owned(),
+        format: format.extension().to_owned(),
+        bytes,
+    })
 }
 
 #[tauri::command]
@@ -3586,6 +3627,7 @@ pub fn run() {
             save_export,
             session_audio_files,
             mixed_session_audio,
+            export_session_audio,
             update_segment_text,
             rename_speaker,
             update_segment_group,
