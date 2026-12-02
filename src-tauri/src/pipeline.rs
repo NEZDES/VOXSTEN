@@ -1543,14 +1543,23 @@ impl Default for FileStreamState {
 //   VOXSTEN_PROFILE_BASE=<absolute isolated profile base>
 //   VOXSTEN_ASR_INPUT_TRACE_DIR=<absolute dir inside that base>
 // Exact PCM additionally requires VOXSTEN_ASR_INPUT_TRACE_PCM=1.
-// Without that flag only metadata (track, timestamps, sample counts, SHA-256 of
-// the window) is written, never audio. Both manifest length and PCM bytes are
-// capped, so a long session cannot fill the disk.
+// Without that flag only metadata (track, timestamps, sample counts, levels
+// and a SHA-256 digest of each window) is written, never raw audio. Both
+// manifest length and PCM bytes are capped, so a long session cannot fill the
+// disk.
+//
+// Each live model load opens a brand-new, exclusive run directory under the
+// configured trace dir. Nothing from a previous run is ever deleted or
+// truncated: a collision with an existing name fails closed instead. All
+// created directories and files are private (0700/0600 on Unix) and every
+// output file is opened create_new, so a symlink or a pre-existing file cannot
+// be followed or overwritten.
 // ---------------------------------------------------------------------------
 
-const TRACE_VERSION: u32 = 1;
+const TRACE_VERSION: u32 = 2;
 const TRACE_MAX_WINDOWS: usize = 512;
 const TRACE_MAX_PCM_SAMPLES: u64 = (SAMPLE_RATE as u64) * 300; // 5 minutes of 16 kHz mono
+const TRACE_RUN_PREFIX: &str = "run-";
 
 fn trace_env_truthy(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|raw| {
@@ -1588,11 +1597,110 @@ fn trace_levels(samples: &[f32]) -> (f64, f64) {
     ((sum_sq / samples.len() as f64).sqrt(), peak)
 }
 
-fn trace_dir_inside_base(dir: &Path, base: &Path) -> bool {
-    match (fs::canonicalize(dir), fs::canonicalize(base)) {
-        (Ok(dir), Ok(base)) => dir.starts_with(base),
-        _ => false,
+/// Compare paths component-by-component so `/base-evil` never passes as a
+/// child of `/base` (a plain `Path::starts_with` string-prefix mistake).
+fn trace_is_inside(dir: &Path, base: &Path) -> bool {
+    let mut dir = dir.components();
+    for component in base.components() {
+        match dir.next() {
+            Some(next) if next == component => {}
+            _ => return false,
+        }
     }
+    dir.next().is_some()
+}
+
+/// Reject a path (or any existing ancestor) that is a symlink. Tracing must
+/// not follow a link out of the isolated profile base, even if the final
+/// canonicalization happens to land back inside it.
+fn trace_no_symlink_ancestors(path: &Path) -> std::io::Result<()> {
+    for ancestor in path.ancestors() {
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("trace path follows symlink: {}", ancestor.display()),
+                ));
+            }
+            Ok(_) => {}
+            // A missing component is expected; it will be created below.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// Restrict a freshly created path to the owner only. Fail closed if the
+/// platform cannot apply the restriction, so trace audio is never left
+/// world-readable. On non-Unix targets the directory is private by default
+/// (it is created under the isolated profile) but the mode cannot be pinned.
+#[cfg(unix)]
+fn trace_restrict_dir(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+fn trace_restrict_dir(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn trace_restrict_file(file: &fs::File) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    file.set_permissions(fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn trace_restrict_file(_file: &fs::File) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Open a new output file without ever touching an existing path. create_new
+/// makes this atomic: a pre-existing file, hard link or symlink is an error,
+/// not something we truncate, overwrite or follow.
+fn trace_create_file(path: &Path) -> std::io::Result<fs::File> {
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    trace_restrict_file(&file)?;
+    Ok(file)
+}
+
+/// Create a directory if it does not exist, reject symlinks, and pin private
+/// permissions. Never follows an existing symlink and never widens access.
+fn trace_prepare_dir(path: &Path) -> std::io::Result<()> {
+    trace_no_symlink_ancestors(path)?;
+    match fs::create_dir(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    trace_restrict_dir(path)
+}
+
+/// Create the configured trace directory if needed (never following a
+/// symlink, never widening permissions), then create a brand-new run
+/// subdirectory inside it. Returns the canonicalized run dir so callers can
+/// report the exact location that was written.
+fn trace_create_run_dir(configured: &Path) -> std::io::Result<PathBuf> {
+    trace_prepare_dir(configured)?;
+    // A run directory is unique per live model load. The timestamp, process
+    // id, atomic sequence and random nonce make collisions vanishingly
+    // unlikely; if one still happens, create_dir fails and tracing stays off
+    // rather than reusing (and overwriting) another run's files.
+    let unique = crate::new_id();
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let name = format!("{TRACE_RUN_PREFIX}{unique}-{nonce:x}");
+    let run = configured.join(name);
+    fs::create_dir(&run)?;
+    trace_restrict_dir(&run)?;
+    fs::canonicalize(&run)
 }
 
 struct LiveAsrInputTrace {
@@ -1621,15 +1729,12 @@ impl LiveAsrInputTrace {
         max_windows: usize,
         max_pcm_samples: u64,
     ) -> std::io::Result<Self> {
-        fs::create_dir_all(dir)?;
-        // Never let a previous run's audio or summary look like this run's.
-        let _ = fs::remove_file(dir.join("trace-summary.json"));
-        if !pcm_enabled {
-            let _ = fs::remove_file(dir.join("windows.f32"));
-        }
-        let manifest = fs::File::create(dir.join("windows.jsonl"))?;
+        // Open a brand-new, exclusive run directory. No previous file is
+        // deleted, truncated or overwritten: a collision fails closed.
+        let run = trace_create_run_dir(dir)?;
+        let manifest = trace_create_file(&run.join("windows.jsonl"))?;
         let pcm = if pcm_enabled {
-            Some(fs::File::create(dir.join("windows.f32"))?)
+            Some(trace_create_file(&run.join("windows.f32"))?)
         } else {
             None
         };
@@ -1651,12 +1756,10 @@ impl LiveAsrInputTrace {
             "max_windows": max_windows,
             "max_pcm_samples": max_pcm_samples,
         });
-        fs::write(
-            dir.join("trace-header.json"),
-            serde_json::to_vec_pretty(&header).unwrap_or_default(),
-        )?;
+        let mut header_file = trace_create_file(&run.join("trace-header.json"))?;
+        header_file.write_all(&serde_json::to_vec_pretty(&header).unwrap_or_default())?;
         Ok(Self {
-            dir: dir.to_path_buf(),
+            dir: run,
             manifest,
             pcm,
             pcm_bytes: 0,
@@ -1788,10 +1891,11 @@ impl Drop for LiveAsrInputTrace {
             "stopped": self.stop_reason,
             "disabled": self.disabled,
         });
-        let _ = fs::write(
-            self.dir.join("trace-summary.json"),
-            serde_json::to_vec_pretty(&summary).unwrap_or_default(),
-        );
+        // create_new so a summary from a previous run is never overwritten;
+        // summary files live in this run's exclusive directory.
+        if let Ok(mut file) = trace_create_file(&self.dir.join("trace-summary.json")) {
+            let _ = file.write_all(&serde_json::to_vec_pretty(&summary).unwrap_or_default());
+        }
     }
 }
 
@@ -1804,9 +1908,7 @@ fn live_input_trace_from_env(
         return None;
     }
     let Some(base_raw) = std::env::var_os("VOXSTEN_PROFILE_BASE").map(PathBuf::from) else {
-        eprintln!(
-            "asr input trace: disabled; VOXSTEN_PROFILE_BASE (isolated profile) is required"
-        );
+        eprintln!("asr input trace: disabled; VOXSTEN_PROFILE_BASE (isolated profile) is required");
         return None;
     };
     let Some(dir_raw) = std::env::var_os("VOXSTEN_ASR_INPUT_TRACE_DIR").map(PathBuf::from) else {
@@ -1828,20 +1930,35 @@ fn live_input_trace_from_env(
             return None;
         }
     };
-    if let Err(error) = fs::create_dir_all(&base_raw) {
-        eprintln!("asr input trace: disabled; cannot create profile base: {error}");
+    // Create the isolated base if needed, rejecting symlinks and pinning
+    // private permissions. The base is a trusted gate: the profile resolver
+    // already validated it, but re-check here so tracing fails closed.
+    if let Err(error) = trace_prepare_dir(&base_raw) {
+        eprintln!("asr input trace: disabled; cannot prepare profile base: {error}");
         return None;
     }
-    if let Err(error) = fs::create_dir_all(&dir_raw) {
-        eprintln!("asr input trace: disabled; cannot create trace dir: {error}");
-        return None;
-    }
-    if !trace_dir_inside_base(&dir_raw, &base_raw) {
+    // Validate containment before creating the trace dir. The configured
+    // directory may not exist yet, so compare its lexical path to the
+    // canonical base (both are absolute and free of symlinked ancestors).
+    let canonical_base = match fs::canonicalize(&base_raw) {
+        Ok(base) => base,
+        Err(error) => {
+            eprintln!("asr input trace: disabled; cannot resolve profile base: {error}");
+            return None;
+        }
+    };
+    if !trace_is_inside(&dir_raw, &canonical_base) {
         eprintln!(
             "asr input trace: disabled; trace dir {} must stay inside isolated profile base {}",
             dir_raw.display(),
-            base_raw.display()
+            canonical_base.display()
         );
+        return None;
+    }
+    if let Err(error) =
+        trace_no_symlink_ancestors(&dir_raw).and_then(|()| trace_prepare_dir(&dir_raw))
+    {
+        eprintln!("asr input trace: disabled; cannot prepare trace dir: {error}");
         return None;
     }
     let pcm_enabled = trace_env_truthy("VOXSTEN_ASR_INPUT_TRACE_PCM");
@@ -1858,7 +1975,7 @@ fn live_input_trace_from_env(
         Ok(trace) => {
             eprintln!(
                 "asr input trace: writing to {} (pcm={pcm_enabled})",
-                dir_raw.display()
+                trace.dir.display()
             );
             Some(trace)
         }
@@ -2978,7 +3095,9 @@ mod live_input_trace_tests {
     }
 
     fn sample_window(value: f32, len: usize) -> Vec<f32> {
-        (0..len).map(|index| value + index as f32 / 1000.0).collect()
+        (0..len)
+            .map(|index| value + index as f32 / 1000.0)
+            .collect()
     }
 
     fn manifest_lines(dir: &Path) -> Vec<serde_json::Value> {
@@ -2987,6 +3106,27 @@ mod live_input_trace_tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
+    }
+
+    /// The single fresh run directory created by `LiveAsrInputTrace::open`.
+    /// Other (pre-existing) files may share the configured trace dir.
+    fn run_dir(dir: &Path) -> PathBuf {
+        let runs: Vec<PathBuf> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.is_dir()
+                    && path
+                        .file_name()
+                        .is_some_and(|name| name.to_string_lossy().starts_with(TRACE_RUN_PREFIX))
+            })
+            .collect();
+        assert_eq!(
+            runs.len(),
+            1,
+            "trace dir must hold exactly one fresh run dir: {runs:?}"
+        );
+        runs.into_iter().next().unwrap()
     }
 
     #[test]
@@ -3011,7 +3151,8 @@ mod live_input_trace_tests {
                 &sample_window(-0.5, 160),
             );
         }
-        let lines = manifest_lines(&dir);
+        let run = run_dir(&dir);
+        let lines = manifest_lines(&run);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0]["event"], "window");
         assert_eq!(lines[0]["track"], "microphone");
@@ -3022,34 +3163,144 @@ mod live_input_trace_tests {
         );
         assert_eq!(lines[1]["track"], "system");
         assert_eq!(lines[1]["samples"], 160);
-        assert!(!dir.join("windows.f32").exists(), "no PCM without opt-in");
+        assert!(!run.join("windows.f32").exists(), "no PCM without opt-in");
         let summary: serde_json::Value =
-            serde_json::from_slice(&fs::read(dir.join("trace-summary.json")).unwrap()).unwrap();
+            serde_json::from_slice(&fs::read(run.join("trace-summary.json")).unwrap()).unwrap();
         assert_eq!(summary["windows"], 2);
         assert_eq!(summary["pcm_bytes"], 0);
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn open_clears_stale_audio_from_a_previous_run() {
-        let dir = trace_dir("stale");
-        fs::create_dir_all(&dir).unwrap();
+    fn open_never_touches_previous_files() {
+        let dir = trace_dir("previous");
+        fs::create_dir(&dir).unwrap();
+        // A complete previous run, plus files named exactly like our outputs
+        // at the top level. None of them may be deleted or overwritten.
         fs::write(dir.join("windows.f32"), [1u8, 2, 3]).unwrap();
+        fs::write(dir.join("windows.jsonl"), b"{\"windows\": 99}\n").unwrap();
         fs::write(dir.join("trace-summary.json"), b"{\"windows\": 99}").unwrap();
-        {
-            let trace =
+        fs::write(dir.join("trace-header.json"), b"{\"v\": 1}").unwrap();
+        let previous: Vec<(_, Vec<u8>)> = [
+            "windows.f32",
+            "windows.jsonl",
+            "trace-summary.json",
+            "trace-header.json",
+        ]
+        .iter()
+        .map(|name| (dir.join(name), fs::read(dir.join(name)).unwrap()))
+        .collect();
+
+        let run = {
+            let mut trace =
                 LiveAsrInputTrace::open(&dir, false, "v3", "CPU", "cpu", "profile", 8, 1_000)
                     .unwrap();
+            trace.record(
+                SourceTrack::Microphone,
+                "session-1",
+                0.0,
+                0.02,
+                &sample_window(0.5, 320),
+            );
             drop(trace);
+            run_dir(&dir)
+        };
+
+        // Every pre-existing file is byte-for-byte intact.
+        for (path, bytes) in &previous {
+            assert_eq!(
+                fs::read(path).unwrap(),
+                *bytes,
+                "previous file changed: {}",
+                path.display()
+            );
         }
-        assert!(
-            !dir.join("windows.f32").exists(),
-            "metadata-only run must not leave previous PCM behind"
-        );
-        let summary: serde_json::Value =
-            serde_json::from_slice(&fs::read(dir.join("trace-summary.json")).unwrap()).unwrap();
-        assert_eq!(summary["windows"], 0);
+        // The new run wrote into its own exclusive subdir, not over them.
+        assert_ne!(run, dir);
+        assert!(run.starts_with(&dir));
+        // Exactly one window line; no stop event fires without hitting a cap.
+        assert_eq!(manifest_lines(&run).len(), 1);
+        assert!(run.join("trace-summary.json").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repeated_opens_use_distinct_run_dirs() {
+        let dir = trace_dir("distinct");
+        let mut runs = Vec::new();
+        for _ in 0..3 {
+            let run = {
+                let trace =
+                    LiveAsrInputTrace::open(&dir, false, "v3", "CPU", "cpu", "profile", 8, 1_000)
+                        .unwrap();
+                trace.dir.clone()
+            };
+            assert!(!runs.contains(&run), "run dir reused: {}", run.display());
+            runs.push(run.clone());
+            assert!(run.join("windows.jsonl").exists());
+            assert!(run.join("trace-summary.json").exists());
+        }
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn create_file_refuses_to_overwrite_existing_path() {
+        let dir = trace_dir("collision");
+        fs::create_dir(&dir).unwrap();
+        let existing = dir.join("windows.jsonl");
+        fs::write(&existing, b"previous content").unwrap();
+        assert!(
+            trace_create_file(&existing).is_err(),
+            "create_new must refuse an existing file"
+        );
+        assert_eq!(fs::read(&existing).unwrap(), b"previous content");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trace_files_and_dirs_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = trace_dir("perms");
+        let run = {
+            let _trace =
+                LiveAsrInputTrace::open(&dir, true, "v3", "CPU", "cpu", "profile", 8, 1_000)
+                    .unwrap();
+            _trace.dir.clone()
+        };
+        for path in [&dir, &run] {
+            let mode = fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "trace dir permissions: {}", path.display());
+        }
+        for name in [
+            "windows.jsonl",
+            "windows.f32",
+            "trace-header.json",
+            "trace-summary.json",
+        ] {
+            let path = run.join(name);
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "trace file permissions: {}", path.display());
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_trace_dir_is_rejected() {
+        let dir = trace_dir("symlink");
+        let base = trace_dir("symlink-base");
+        fs::create_dir(&base).unwrap();
+        std::os::unix::fs::symlink(&base, &dir).unwrap();
+        assert!(
+            LiveAsrInputTrace::open(&dir, false, "v3", "CPU", "cpu", "profile", 8, 1_000).is_err(),
+            "must not follow a symlinked trace dir"
+        );
+        // Nothing was written through the link.
+        assert_eq!(fs::read_dir(&base).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -3073,19 +3324,20 @@ mod live_input_trace_tests {
                 &sample_window(0.2, 320),
             );
         }
-        let lines = manifest_lines(&dir);
+        let run = run_dir(&dir);
+        let lines = manifest_lines(&run);
         assert_eq!(lines[0]["pcm_offset_bytes"], 0);
         assert_eq!(lines[0]["pcm_samples"], 320);
         assert_eq!(lines[0]["sha256"].as_str().unwrap().len(), 64);
         assert!(lines[1].get("pcm_samples").is_none());
         assert_eq!(lines[1]["pcm_truncated"], true);
         assert_eq!(
-            fs::metadata(dir.join("windows.f32")).unwrap().len(),
+            fs::metadata(run.join("windows.f32")).unwrap().len(),
             320 * 4,
             "PCM budget must bound the raw file"
         );
         let summary: serde_json::Value =
-            serde_json::from_slice(&fs::read(dir.join("trace-summary.json")).unwrap()).unwrap();
+            serde_json::from_slice(&fs::read(run.join("trace-summary.json")).unwrap()).unwrap();
         assert_eq!(summary["pcm_samples"], 320);
         assert_eq!(summary["pcm_bytes"], 320 * 4);
         let _ = fs::remove_dir_all(&dir);
@@ -3108,10 +3360,17 @@ mod live_input_trace_tests {
                 );
             }
         }
-        let lines = manifest_lines(&dir);
-        let windows = lines.iter().filter(|line| line["event"] == "window").count();
+        let run = run_dir(&dir);
+        let lines = manifest_lines(&run);
+        let windows = lines
+            .iter()
+            .filter(|line| line["event"] == "window")
+            .count();
         assert_eq!(windows, 2);
-        let stopped = lines.iter().find(|line| line["event"] == "stopped").unwrap();
+        let stopped = lines
+            .iter()
+            .find(|line| line["event"] == "stopped")
+            .unwrap();
         assert_eq!(stopped["reason"], "window_limit");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -3130,11 +3389,21 @@ mod live_input_trace_tests {
         let base = trace_dir("base");
         let inside = base.join("diagnostics/asr-input");
         let outside = trace_dir("outside");
+        let sibling_prefix = base.with_file_name(format!(
+            "{}-evil",
+            base.file_name().unwrap().to_string_lossy()
+        ));
         fs::create_dir_all(&inside).unwrap();
         fs::create_dir_all(&outside).unwrap();
-        assert!(trace_dir_inside_base(&inside, &base));
-        assert!(!trace_dir_inside_base(&outside, &base));
+        assert!(trace_is_inside(&inside, &base));
+        assert!(!trace_is_inside(&base, &base), "base itself is not a child");
+        assert!(!trace_is_inside(&outside, &base));
+        assert!(
+            !trace_is_inside(&sibling_prefix, &base),
+            "sibling with the base as a string prefix must be rejected"
+        );
         let _ = fs::remove_dir_all(&base);
         let _ = fs::remove_dir_all(&outside);
+        let _ = fs::remove_dir_all(&sibling_prefix);
     }
 }
