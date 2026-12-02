@@ -1673,11 +1673,16 @@
 		error = locale === 'ru' ? 'Не удалось скопировать технические детали.' : 'Could not copy technical details.';
 	}
 
+		function chooseRecordingFormat(value: string) {
+		if (value !== 'flac' && value !== 'wav' && value !== 'mp3' && value !== 'ogg') return;
+		archiveFormat = value;
+		saveRecordingFormat(localStorage, value);
+	}
+
 	async function toggleRecording() {
 		if (busy || finalizing) return;
 		busy = true;
 		error = '';
-		saveRecordingFormat(localStorage, archiveFormat);
 		try {
 			if (browserMode) {
 				if (recording && webSession) {
@@ -2146,10 +2151,14 @@
 								<span class="gain-row"><input type="range" aria-label={locale === 'ru' ? 'Усиление микрофона' : 'Microphone gain'} min="0.5" max="10" step="0.5" bind:value={micGain} oninput={() => { if (!browserMode) void invoke('set_mic_gain', { micGain }).catch(() => {}); }} /><b>{micGain.toFixed(1)}×</b></span>
 							</label>
 						{/if}
-						<label>{locale === 'ru' ? 'Формат записи' : 'Recording format'}
-							<Dropdown variant="select" label={locale === 'ru' ? 'Формат записи' : 'Recording format'} value={archiveFormat} disabled={recording} items={[{value:'flac',label:'FLAC'},{value:'wav',label:'WAV'},{value:'mp3',label:'MP3'},{value:'ogg',label:'Ogg/Opus · 48 kbit/s'}]} onchange={(value) => archiveFormat = value as typeof archiveFormat} />
-						</label>
-						<span class="hint">{locale === 'ru' ? 'Рекомендация «из коробки»: Ogg/Opus экономит место без потери речи.' : 'Recommended: Ogg/Opus for compact archives.'}</span>
+						{#if browserMode}
+							<span class="hint">{locale === 'ru' ? 'Браузер записывает Opus в Ogg или WebM, в зависимости от поддержки.' : 'Browser capture uses Opus in Ogg or WebM, depending on browser support.'}</span>
+						{:else}
+							<label>{locale === 'ru' ? 'Формат записи' : 'Recording format'}
+								<Dropdown variant="select" label={locale === 'ru' ? 'Формат записи' : 'Recording format'} value={archiveFormat} disabled={recording || busy || finalizing} items={[{value:'flac',label:'FLAC'},{value:'wav',label:'WAV'},{value:'mp3',label:'MP3'},{value:'ogg',label:'Ogg/Opus · 48 kbit/s'}]} onchange={chooseRecordingFormat} />
+							</label>
+							<span class="hint">{locale === 'ru' ? 'Для компактного архива рекомендуем Ogg/Opus.' : 'Recommended: Ogg/Opus for compact archives.'}</span>
+						{/if}
 					</div>
 				</div>
 
