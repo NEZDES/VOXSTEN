@@ -4463,7 +4463,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    fn isolated_service(tag: &str) -> (PathBuf, VoxstenService) {
+    fn isolated_service(tag: &str) -> (PathBuf, Arc<VoxstenService>) {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()

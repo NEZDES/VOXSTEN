@@ -3641,27 +3641,8 @@ pub fn run() {
         .expect("error while building tauri application");
 }
 
-} // mod tauri_shell
-
-#[cfg(feature = "tauri-shell")]
-pub use tauri_shell::run;
-
 #[cfg(test)]
-mod tests {
-    use std::collections::HashSet;
-
-    #[test]
-    fn generated_ids_are_unique() {
-        let ids: HashSet<_> = (0..100).map(|_| super::new_id()).collect();
-        assert_eq!(ids.len(), 100);
-    }
-
-    #[test]
-    fn live_timestamp_has_filename_safe_utc_shape() {
-        assert_eq!(super::live_timestamp(0), "19700101-000000");
-        assert_eq!(super::live_timestamp(1_700_000_000_000), "20231114-221320");
-    }
-
+mod lifecycle_tests {
     #[test]
     fn live_reconfiguration_guard_blocks_active_and_finalizing_sessions() {
         let live = super::LiveState::new();
@@ -3701,6 +3682,27 @@ mod tests {
             live.reconfiguration_guard().is_ok(),
             "the lifecycle lock must be released after a rejection"
         );
+    }
+}
+} // mod tauri_shell
+
+#[cfg(feature = "tauri-shell")]
+pub use tauri_shell::run;
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    #[test]
+    fn generated_ids_are_unique() {
+        let ids: HashSet<_> = (0..100).map(|_| super::new_id()).collect();
+        assert_eq!(ids.len(), 100);
+    }
+
+    #[test]
+    fn live_timestamp_has_filename_safe_utc_shape() {
+        assert_eq!(super::live_timestamp(0), "19700101-000000");
+        assert_eq!(super::live_timestamp(1_700_000_000_000), "20231114-221320");
     }
 }
 pub mod speaker_features;
