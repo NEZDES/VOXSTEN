@@ -922,6 +922,22 @@
 	let browserAudioUrl = '';
 	let browserDownloadName = $state('recording.webm');
 	let recognitionStage = $state('');
+	let exportingAudio = $state(false);
+	const audioExportFormats = [{value:'wav', label:'WAV'}, {value:'mp3', label:'MP3'}, {value:'ogg', label:'Ogg/Opus'}, {value:'flac', label:'FLAC'}];
+	async function exportSessionAudio(format: string) {
+		const item = selected;
+		const option = audioExportFormats.find(entry => entry.value === format);
+		if (!item || !option || exportingAudio) return;
+		exportingAudio = true;
+		try {
+			const path = await save({ defaultPath: `${exportName().replace(/\.txt$/i, '')}.${format}`, filters: [{name: option.label, extensions: [format]}] });
+			if (!path) return;
+			await invoke('export_session_audio', {id: item.id, format, path});
+			notify(locale === 'ru' ? 'Аудио экспортировано' : 'Audio exported');
+		} catch (cause) {
+			error = `${locale === 'ru' ? 'Не удалось экспортировать аудио' : 'Could not export audio'}: ${String(cause)}`;
+		} finally { exportingAudio = false; }
+	}
 	async function downloadCompactAudio() {
 		try {
 			const source = await fetch(mixedSrc).then((response) => response.blob());
@@ -2414,7 +2430,9 @@
 						{#if diarizationBusy}<div class="recognition-status" role="status"><progress aria-label={locale === 'ru' ? 'Диаризация' : 'Diarization'}></progress><span>{locale === 'ru' ? 'Определение говорящих…' : 'Identifying speakers…'}</span></div>{/if}
 						{#if browserMode && browserTracks.length > 1}<label>{locale === 'ru' ? 'Аудиодорожка' : 'Audio track'}<Dropdown variant="select" label={locale === 'ru' ? 'Дорожка' : 'Track'} value={browserTrackChoice} items={[{value:'mix',label:locale === 'ru' ? 'Все дорожки вместе' : 'All tracks mixed'}, ...[...browserTracks].sort((a,b) => Number(b.track === 'system') - Number(a.track === 'system')).map((track) => ({value:track.path,label:track.track === 'system' ? (locale === 'ru' ? 'Система' : 'System') : (locale === 'ru' ? 'Микрофон' : 'Microphone')}))]} onchange={(value) => void chooseBrowserTrack(value)} /></label>{/if}
 						{#if browserMode}<button onclick={() => void resumeRemoteUpload(selected.id)}>{locale === 'ru' ? 'Повторить отправку из архива' : 'Resume archive upload'}</button>{/if}
-						{#if browserMode && mixedSrc}<button class="ghost" onclick={() => void downloadCompactAudio()}>{locale === 'ru' ? 'Скачать аудио' : 'Download audio'} · Opus</button>{/if}
+						{#if browserMode && mixedSrc}<button class="ghost" onclick={() => void downloadCompactAudio()}>{locale === 'ru' ? 'Скачать аудио' : 'Download audio'}</button>{:else if !browserMode && mixedSrc && !recording && !finalizing}
+							<Dropdown label={locale === 'ru' ? 'Экспорт аудио' : 'Export audio'} disabled={exportingAudio} items={audioExportFormats} onchange={(value) => void exportSessionAudio(value)} />
+						{/if}
 
 						{#if sentenceView}
 							{#each sentenceGroups as group (group[0].key)}
