@@ -1635,12 +1635,14 @@
 	function recorderFailureGuidance(failure: RecorderFailure): string {
 		if (locale === 'ru') {
 			if (failure.kind === 'start') return 'Запись не началась.';
-			if (failure.kind === 'archive') return 'Локальное сохранение остановлено. Уже записанный звук остаётся в истории.';
-			return 'Запись остановлена. Уже записанный звук остаётся в истории.';
+			if (failure.kind === 'archive') return 'Не удалось сохранить запись полностью. Проверьте доступный звук в истории.';
+			if (failure.kind === 'stop') return 'Не удалось штатно завершить запись. Проверьте её состояние.';
+			return 'Захват прерван. Проверьте доступный звук в истории.';
 		}
 		if (failure.kind === 'start') return 'Recording did not start.';
-		if (failure.kind === 'archive') return 'Local saving stopped. Audio recorded so far remains in history.';
-		return 'Recording stopped. Audio recorded so far remains in history.';
+		if (failure.kind === 'archive') return 'Could not save the full recording. Check history for available audio.';
+		if (failure.kind === 'stop') return 'Could not finish the recording normally. Check its status.';
+		return 'Capture was interrupted. Check history for available audio.';
 	}
 	function showRecorderFailure(failure: RecorderFailure) {
 		if (!isVisibleRecorderFailure(failure, dismissedFailureAt)) return;
@@ -1921,7 +1923,7 @@
 					systemLevel = status.system_level;
 					if (status.model_ready) modelReady = true;
 					paused = status.paused;
-					if (status.error) {
+					if (status.error && recording) {
 						recording = false;
 						adoptRecorderFailure('capture', new Error(status.error));
 						void invoke('stop_live').then(() => refresh()).catch(() => {});
