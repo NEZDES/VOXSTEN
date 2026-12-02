@@ -1958,4 +1958,40 @@ mod tests {
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn legacy_inline_base64_summary_survives_reopen_and_new_images_are_files() {
+        let root = std::env::temp_dir().join(format!("gigaam-legacy-image-{}", crate::new_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let database = root.join("library.sqlite3");
+        let legacy = "Старый текст ![image](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/6T0AAAAASUVORK5CYII=)";
+        {
+            let mut store = super::Store::open(&database).unwrap();
+            let job = transcription("legacy", TranscriptionStatus::Completed);
+            store.enqueue_batch(&[job]).unwrap();
+            store.save_summary("legacy", legacy).unwrap();
+        }
+        {
+            let store = super::Store::open(&database).unwrap();
+            // Backward compatibility: an already stored inline image is still readable.
+            assert_eq!(store.load_summary("legacy").unwrap(), legacy);
+        }
+        // A newly externalised note points at a file and keeps the text intact.
+        let externalised = crate::note_images::externalize(&root, legacy).unwrap();
+        assert!(!externalised.contains("base64"));
+        let name = crate::note_images::references(&externalised).next().unwrap();
+        assert!(root.join("images").join(name).is_file());
+        assert_eq!(crate::note_images::hydrate(&root, &externalised).unwrap(), legacy);
+        {
+            let store = super::Store::open(&database).unwrap();
+            store.save_summary("legacy", &externalised).unwrap();
+        }
+        let store = super::Store::open(&database).unwrap();
+        assert_eq!(store.load_summary("legacy").unwrap(), externalised);
+        assert!(crate::note_images::hydrate(&root, &store.load_summary("legacy").unwrap())
+            .unwrap()
+            .contains("data:image/png;base64"));
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
