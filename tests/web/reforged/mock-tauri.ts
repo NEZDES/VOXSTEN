@@ -320,6 +320,26 @@ export async function installReforgedMock(page: Page, options: MockOptions = {})
 			let nextCallback = 1;
 			let nextEvent = 1;
 
+			// Controllable native-capture scenario for end-to-end recorder failure
+			// regressions. The UI still reaches it only through Tauri IPC; tests
+			// drive the mock's public controller to model real backend transitions
+			// (healthy -> capture failure -> auto-stop -> settled status).
+			const live = {
+				started: false,
+				stopping: false,
+				failure: null as string | null,
+				stopCalls: 0,
+				startedMs: 0
+			};
+			w.__reforged_live = {
+				/** Simulate a native capture failure on the next live_status poll. */
+				fail(message: string): void { live.failure = message; },
+				/** Mark the native auto-stop as finished (live_finalizing false). */
+				settle(): void { live.stopping = false; },
+				snapshot(): any { return { ...live }; },
+				reset(): void { live.started = false; live.stopping = false; live.failure = null; live.stopCalls = 0; live.startedMs = 0; }
+			};
+
 			const internals = {
 				metadata: {
 					currentWindow: { label: 'main' },
@@ -431,10 +451,6 @@ export async function installReforgedMock(page: Page, options: MockOptions = {})
 						case 'start_transcription':
 						case 'retry_transcription':
 						case 'cancel_transcription':
-						case 'start_live':
-						case 'pause_live':
-						case 'resume_live':
-						case 'stop_live':
 						case 'google_drive_connect':
 						case 'google_drive_disconnect':
 						case 'google_drive_prepare_folder':
@@ -474,10 +490,40 @@ export async function installReforgedMock(page: Page, options: MockOptions = {})
 						}
 						case 'model_status':
 							return { installed: true, downloading: false, downloaded_bytes: 640_000_000, total_bytes: 640_000_000, error: null };
-						case 'live_finalizing':
-							return false;
-						case 'live_status':
+						case 'start_live': {
+							live.started = true;
+							live.stopping = false;
+							live.failure = null;
+							live.startedMs = Date.now();
+							return { started_ms: live.startedMs };
+						}
+						case 'pause_live':
+						case 'resume_live':
 							return null;
+						case 'stop_live':
+							live.stopCalls += 1;
+							live.stopping = true;
+							live.failure = null;
+							return null;
+						case 'live_finalizing':
+							return live.stopping;
+						case 'live_status': {
+							if (!live.started && !live.stopping) return null;
+							const failure = live.failure;
+							// The native backend keeps the recorder alive until it
+							// acknowledges the stop; the UI must preserve the failure
+							// across these status changes on its own.
+							return {
+								recording: live.started && !live.stopping,
+								microphone_level: 0.25,
+								system_level: 0.1,
+								model_ready: true,
+								paused: false,
+								error: failure ?? undefined,
+								microphone_capture_state: failure ? 'failed' : 'active',
+								system_capture_state: 'active'
+							};
+						}
 						case 'list_asr_models':
 							return asrCatalog();
 						case 'load_asr_comparison':

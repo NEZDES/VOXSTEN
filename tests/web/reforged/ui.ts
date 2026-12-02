@@ -117,3 +117,21 @@ export async function unknownCommands(page: Page): Promise<string[]> {
 export async function resetCalls(page: Page): Promise<void> {
 	await page.evaluate(() => (window as any).__reforged_reset_calls?.());
 }
+
+/** Drive the mocked native live-capture backend (test-only). */
+export const live = {
+	reset(page: Page): Promise<void> {
+		return page.evaluate(() => (window as any).__reforged_live.reset());
+	},
+	/** Model a native capture failure reported by the next live_status poll. */
+	fail(page: Page, message: string): Promise<void> {
+		return page.evaluate((text: string) => (window as any).__reforged_live.fail(text), message);
+	},
+	/** Model the native auto-stop finishing (live_finalizing -> false). */
+	settle(page: Page): Promise<void> {
+		return page.evaluate(() => (window as any).__reforged_live.settle());
+	},
+	snapshot(page: Page): Promise<{ started: boolean; stopping: boolean; failure: string | null; stopCalls: number; startedMs: number }> {
+		return page.evaluate(() => (window as any).__reforged_live.snapshot());
+	}
+};
