@@ -123,6 +123,21 @@ test('export uses the mocked save dialog and save_export command', async ({ page
 	expect(await unknownCommands(page)).toEqual([]);
 });
 
+test('audio export passes the chosen codec and save path to the desktop', async ({ page }) => {
+	await installReforgedMock(page, { locale: 'en', theme: 'dark' });
+	await routeFixtureAudio(page);
+	await gotoDesktop(page);
+	await openLibrary(page, 'en');
+	await openFirstRecording(page);
+	await resetCalls(page);
+	await page.locator('summary[aria-label="Export audio"]').click();
+	await page.getByRole('button', { name: 'Ogg/Opus', exact: true }).click();
+	await expect.poll(async () => (await calls(page)).find(entry => entry.cmd === 'export_session_audio')?.args).toMatchObject({
+		id: 'research-product-memory', format: 'ogg', path: expect.stringMatching(/^\/mock\/exports\/.*\.ogg$/)
+	});
+	await expect(page.getByText('Audio exported', { exact: true })).toBeVisible();
+});
+
 test('settings navigate, save and cancel without leaking a second UI', async ({ page }) => {
 	await installReforgedMock(page, { locale: 'ru', theme: 'dark' });
 	await gotoDesktop(page);

@@ -412,6 +412,7 @@ export async function installReforgedMock(page: Page, options: MockOptions = {})
 						case 'load_organization':
 							return [];
 						case 'save_export':
+						case 'export_session_audio':
 						case 'save_summary_export':
 						case 'copy_to_clipboard':
 						case 'rename_speaker':

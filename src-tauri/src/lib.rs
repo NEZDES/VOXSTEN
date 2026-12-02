@@ -2517,11 +2517,21 @@ struct AudioExportInfo {
 /// scratch file in the app cache, encoded once into the requested container
 /// and atomically renamed onto the user's destination.
 #[tauri::command]
-fn export_session_audio(
+async fn export_session_audio(
     id: String,
     format: String,
     path: String,
-    state: tauri::State<'_, Arc<Mutex<Store>>>,
+    app: tauri::AppHandle,
+) -> Result<AudioExportInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || export_session_audio_blocking(id, format, path, app))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn export_session_audio_blocking(
+    id: String,
+    format: String,
+    path: String,
     app: tauri::AppHandle,
 ) -> Result<AudioExportInfo, String> {
     let directory = session_archive_dir(&id, &app)?;
@@ -2531,7 +2541,7 @@ fn export_session_audio(
     if !destination.is_absolute() {
         return Err("export destination must be an absolute path".into());
     }
-    let record = lock_store(&state)?
+    let record = lock_store(&app.state::<Arc<Mutex<Store>>>())?
         .get(&id)
         .map_err(|error| error.to_string())?
         .ok_or("transcription not found")?;

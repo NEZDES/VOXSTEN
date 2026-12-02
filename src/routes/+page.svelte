@@ -2430,7 +2430,7 @@
 						{#if diarizationBusy}<div class="recognition-status" role="status"><progress aria-label={locale === 'ru' ? 'Диаризация' : 'Diarization'}></progress><span>{locale === 'ru' ? 'Определение говорящих…' : 'Identifying speakers…'}</span></div>{/if}
 						{#if browserMode && browserTracks.length > 1}<label>{locale === 'ru' ? 'Аудиодорожка' : 'Audio track'}<Dropdown variant="select" label={locale === 'ru' ? 'Дорожка' : 'Track'} value={browserTrackChoice} items={[{value:'mix',label:locale === 'ru' ? 'Все дорожки вместе' : 'All tracks mixed'}, ...[...browserTracks].sort((a,b) => Number(b.track === 'system') - Number(a.track === 'system')).map((track) => ({value:track.path,label:track.track === 'system' ? (locale === 'ru' ? 'Система' : 'System') : (locale === 'ru' ? 'Микрофон' : 'Microphone')}))]} onchange={(value) => void chooseBrowserTrack(value)} /></label>{/if}
 						{#if browserMode}<button onclick={() => void resumeRemoteUpload(selected.id)}>{locale === 'ru' ? 'Повторить отправку из архива' : 'Resume archive upload'}</button>{/if}
-						{#if browserMode && mixedSrc}<button class="ghost" onclick={() => void downloadCompactAudio()}>{locale === 'ru' ? 'Скачать аудио' : 'Download audio'}</button>{:else if !browserMode && mixedSrc && !recording && !finalizing}
+						{#if browserMode && mixedSrc}<button class="ghost" onclick={() => void downloadCompactAudio()}>{locale === 'ru' ? 'Скачать аудио' : 'Download audio'}</button>{:else if !browserMode && audioSrc && !recording && !finalizing}
 							<Dropdown label={locale === 'ru' ? 'Экспорт аудио' : 'Export audio'} disabled={exportingAudio} items={audioExportFormats} onchange={(value) => void exportSessionAudio(value)} />
 						{/if}
 
