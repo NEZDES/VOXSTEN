@@ -1622,6 +1622,11 @@ impl LiveAsrInputTrace {
         max_pcm_samples: u64,
     ) -> std::io::Result<Self> {
         fs::create_dir_all(dir)?;
+        // Never let a previous run's audio or summary look like this run's.
+        let _ = fs::remove_file(dir.join("trace-summary.json"));
+        if !pcm_enabled {
+            let _ = fs::remove_file(dir.join("windows.f32"));
+        }
         let manifest = fs::File::create(dir.join("windows.jsonl"))?;
         let pcm = if pcm_enabled {
             Some(fs::File::create(dir.join("windows.f32"))?)
@@ -3022,6 +3027,28 @@ mod live_input_trace_tests {
             serde_json::from_slice(&fs::read(dir.join("trace-summary.json")).unwrap()).unwrap();
         assert_eq!(summary["windows"], 2);
         assert_eq!(summary["pcm_bytes"], 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_clears_stale_audio_from_a_previous_run() {
+        let dir = trace_dir("stale");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("windows.f32"), [1u8, 2, 3]).unwrap();
+        fs::write(dir.join("trace-summary.json"), b"{\"windows\": 99}").unwrap();
+        {
+            let trace =
+                LiveAsrInputTrace::open(&dir, false, "v3", "CPU", "cpu", "profile", 8, 1_000)
+                    .unwrap();
+            drop(trace);
+        }
+        assert!(
+            !dir.join("windows.f32").exists(),
+            "metadata-only run must not leave previous PCM behind"
+        );
+        let summary: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("trace-summary.json")).unwrap()).unwrap();
+        assert_eq!(summary["windows"], 0);
         let _ = fs::remove_dir_all(&dir);
     }
 
