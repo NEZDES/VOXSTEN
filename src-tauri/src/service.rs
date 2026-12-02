@@ -206,6 +206,34 @@ impl LiveServiceState {
             finalization_cancel: Mutex::new(None),
         }
     }
+
+    /// Serialises model/backend reconfiguration against the live lifecycle.
+    ///
+    /// Holding the returned guard makes "nothing is recording or finalizing"
+    /// atomic with the caller's mutation, so a start cannot slip in between the
+    /// check and the write. The lock order matches `start_live`
+    /// (inference gate, then lifecycle, then capture): callers of this guard
+    /// must not already hold the inference gate.
+    fn reconfiguration_guard(&self) -> Result<std::sync::MutexGuard<'_, ()>, ServiceError> {
+        let guard = self
+            .lifecycle
+            .try_lock()
+            .map_err(|_| ServiceError::internal("live lifecycle transition in progress"))?;
+        if self.finalizing.load(Ordering::SeqCst) {
+            return Err(ServiceError::internal("recording is finalizing"));
+        }
+        if self
+            .capture
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+        {
+            return Err(ServiceError::internal(
+                "Stop the active recording before changing ASR settings",
+            ));
+        }
+        Ok(guard)
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -833,7 +861,6 @@ impl VoxstenService {
             .inference
             .try_lock()
             .map_err(|_| ServiceError::internal("Another ASR task is active"))?;
-        self.runtime.unload_asr_resources();
         let _lifecycle = self
             .live
             .lifecycle
@@ -892,6 +919,10 @@ impl VoxstenService {
         } else {
             None
         };
+
+        // Every acceptance check above has passed, so this start will not be
+        // rejected: only now is it safe to drop the shared ASR resources.
+        self.runtime.unload_asr_resources();
 
         let started_ms = crate::now_ms();
         let id = crate::new_live_id(started_ms);
@@ -1886,6 +1917,7 @@ impl VoxstenService {
     pub fn select_asr_model(&self, variant: &str) -> Result<(), ServiceError> {
         let variant =
             ModelVariant::parse(variant).map_err(|e| ServiceError::invalid_args(e.to_string()))?;
+        let _guard = self.live.reconfiguration_guard()?;
         self.models
             .select(variant)
             .map_err(|e| ServiceError::internal(e.to_string()))
@@ -1958,6 +1990,7 @@ impl VoxstenService {
         &self,
         config: gpu_runtime::DeviceConfig,
     ) -> Result<gpu_runtime::DeviceConfig, ServiceError> {
+        let _guard = self.live.reconfiguration_guard()?;
         let json =
             serde_json::to_string(&config).map_err(|e| ServiceError::internal(e.to_string()))?;
         self.lock_store()?
@@ -4427,6 +4460,140 @@ mod tests {
         );
         assert_eq!(reset.theme, profiles::WorkstationSettings::default().theme);
         drop(svc2);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn isolated_service(tag: &str) -> (PathBuf, VoxstenService) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base =
+            std::env::temp_dir().join(format!("voxsten-live-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+
+        let guard = crate::secret_store::test_env_lock();
+        unsafe {
+            std::env::set_var("VOXSTEN_PROFILE_BASE", &base);
+            std::env::set_var("VOXSTEN_REQUIRE_ISOLATED_PROFILE", "1");
+            std::env::set_var("VOXSTEN_TEST_KEYRING", "1");
+        }
+        let svc = VoxstenService::create(false, Arc::new(NoopSink)).unwrap();
+        unsafe {
+            std::env::remove_var("VOXSTEN_PROFILE_BASE");
+            std::env::remove_var("VOXSTEN_REQUIRE_ISOLATED_PROFILE");
+            std::env::remove_var("VOXSTEN_TEST_KEYRING");
+        }
+        drop(guard);
+        (base, svc)
+    }
+
+    /// A start that is refused must not touch the shared ASR processor: the
+    /// previous session (or another ASR task) may still be using it.
+    #[test]
+    fn rejected_live_start_keeps_shared_asr_resources_loaded() {
+        let (base, svc) = isolated_service("start-guard");
+        svc.live.finalizing.store(true, Ordering::SeqCst);
+        let generation = svc.runtime.shared_processor_gen.load(Ordering::Acquire);
+
+        let error = svc
+            .start_live(LiveSource::Microphone, None, String::new(), None, None, 1.0)
+            .err()
+            .expect("a finalizing session must reject a new live start");
+        assert!(error.message.contains("finalizing"), "{}", error.message);
+        assert_eq!(
+            svc.runtime.shared_processor_gen.load(Ordering::Acquire),
+            generation,
+            "a rejected start must not unload the shared ASR processor"
+        );
+
+        svc.live.finalizing.store(false, Ordering::SeqCst);
+        drop(svc);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Model and backend selection race with a live start unless they share the
+    /// lifecycle lock. While a session is finalizing or capturing they must be
+    /// refused outright, and a refusal must not unload ASR resources.
+    #[test]
+    fn reconfiguration_is_refused_while_live_or_finalizing() {
+        let (base, svc) = isolated_service("reconfig-guard");
+        let generation = svc.runtime.shared_processor_gen.load(Ordering::Acquire);
+        let selected = svc.models.selected().id();
+
+        assert!(
+            svc.live.reconfiguration_guard().is_ok(),
+            "idle state must allow it"
+        );
+
+        svc.live.finalizing.store(true, Ordering::SeqCst);
+        let model_error = svc
+            .select_asr_model(selected)
+            .err()
+            .expect("finalizing must refuse model selection");
+        assert!(
+            model_error.message.contains("finalizing"),
+            "{}",
+            model_error.message
+        );
+        let config_error = svc
+            .set_device_config(svc.get_device_config())
+            .err()
+            .expect("finalizing must refuse backend changes");
+        assert!(
+            config_error.message.contains("finalizing"),
+            "{}",
+            config_error.message
+        );
+        assert_eq!(
+            svc.runtime.shared_processor_gen.load(Ordering::Acquire),
+            generation,
+            "a refused backend change must not unload ASR resources"
+        );
+
+        svc.live.finalizing.store(false, Ordering::SeqCst);
+        let capture = live::LiveCapture::new(
+            "guard-session".into(),
+            0,
+            LiveSource::Microphone,
+            None,
+            false,
+            ArchiveFormat::Ogg,
+            1.0,
+            base.join("live").join("guard-session"),
+            None,
+        );
+        *svc.live.capture.lock().unwrap() = Some(Arc::new(Mutex::new(capture)));
+        let model_error = svc
+            .select_asr_model(selected)
+            .err()
+            .expect("an active capture must refuse model selection");
+        assert!(
+            model_error.message.contains("Stop the active recording"),
+            "{}",
+            model_error.message
+        );
+        let config_error = svc
+            .set_device_config(svc.get_device_config())
+            .err()
+            .expect("an active capture must refuse backend changes");
+        assert!(
+            config_error.message.contains("Stop the active recording"),
+            "{}",
+            config_error.message
+        );
+        assert_eq!(
+            svc.runtime.shared_processor_gen.load(Ordering::Acquire),
+            generation,
+            "a refused backend change must not unload ASR resources"
+        );
+
+        *svc.live.capture.lock().unwrap() = None;
+        assert!(
+            svc.live.reconfiguration_guard().is_ok(),
+            "the lifecycle lock must be released after a refusal"
+        );
+        drop(svc);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

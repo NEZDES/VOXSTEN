@@ -762,7 +762,9 @@ fn set_device_config(
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<Mutex<Store>>>,
     runtime: tauri::State<'_, WorkstationRuntime>,
+    live: tauri::State<'_, LiveState>,
 ) -> Result<gpu_runtime::DeviceConfig, String> {
+    let _guard = live.reconfiguration_guard()?;
     let json = serde_json::to_string(&config).map_err(|e| e.to_string())?;
     lock_store(&state)?
         .set_setting("asr_device_config_v1", &json)
@@ -1648,6 +1650,27 @@ impl LiveState {
             finalizing: AtomicBool::new(false),
             finalization_cancel: Mutex::new(None),
         }
+    }
+
+    /// Serialises model/backend reconfiguration against the live lifecycle.
+    ///
+    /// Holding the returned guard makes "nothing is recording or finalizing"
+    /// atomic with the caller's mutation, so a start cannot slip in between the
+    /// check and the write. The lock order matches `start_live`
+    /// (inference gate, then lifecycle, then capture): callers of this guard
+    /// must not already hold the inference gate.
+    fn reconfiguration_guard(&self) -> Result<std::sync::MutexGuard<'_, ()>, String> {
+        let guard = self
+            .lifecycle
+            .try_lock()
+            .map_err(|_| "live lifecycle transition in progress".to_string())?;
+        if self.finalizing.load(Ordering::SeqCst) {
+            return Err("recording is finalizing".into());
+        }
+        if self.capture.lock().unwrap().is_some() {
+            return Err("Stop the active recording before changing ASR settings".into());
+        }
+        Ok(guard)
     }
 }
 
@@ -2569,8 +2592,14 @@ async fn list_asr_models(app: tauri::AppHandle) -> Result<AsrModelCatalog, Strin
 async fn select_asr_model(variant: String, app: tauri::AppHandle) -> Result<(), String> {
     let variant = ModelVariant::parse(&variant).map_err(|error| error.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<ModelManager>().select(variant).map_err(|error| error.to_string())
-    }).await.map_err(|error| error.to_string())?
+        let live = app.state::<LiveState>();
+        let _guard = live.reconfiguration_guard()?;
+        app.state::<ModelManager>()
+            .select(variant)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -2614,7 +2643,6 @@ fn start_live(
 ) -> Result<LiveStatus, String> {
     let gate = app.state::<Arc<Mutex<()>>>();
     let _inference = gate.try_lock().map_err(|_| "Another ASR task is active")?;
-    unload_asr_resources(&app);
     let _lifecycle = live
         .lifecycle
         .try_lock()
@@ -2655,6 +2683,11 @@ fn start_live(
         capture_target::verify(&target).map_err(|error| error.to_string())?;
         Some(target)
     } else { None };
+
+    // Every acceptance check above has passed, so this start will not be
+    // rejected: only now is it safe to drop the shared ASR resources.
+    unload_asr_resources(&app);
+
     let started_ms = now_ms();
     let id = new_live_id(started_ms);
     let directory = app
@@ -3627,6 +3660,47 @@ mod tests {
     fn live_timestamp_has_filename_safe_utc_shape() {
         assert_eq!(super::live_timestamp(0), "19700101-000000");
         assert_eq!(super::live_timestamp(1_700_000_000_000), "20231114-221320");
+    }
+
+    #[test]
+    fn live_reconfiguration_guard_blocks_active_and_finalizing_sessions() {
+        let live = super::LiveState::new();
+        assert!(
+            live.reconfiguration_guard().is_ok(),
+            "an idle live state must allow reconfiguration"
+        );
+
+        live.finalizing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            live.reconfiguration_guard().is_err(),
+            "a finalizing session must block reconfiguration"
+        );
+        live.finalizing
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+
+        let capture = super::live::LiveCapture::new(
+            "guard".into(),
+            0,
+            super::live::LiveSource::Microphone,
+            None,
+            false,
+            super::live::ArchiveFormat::Ogg,
+            1.0,
+            std::path::PathBuf::new(),
+            None,
+        );
+        *live.capture.lock().unwrap() = Some(std::sync::Arc::new(std::sync::Mutex::new(capture)));
+        assert!(
+            live.reconfiguration_guard().is_err(),
+            "an active capture must block reconfiguration"
+        );
+
+        *live.capture.lock().unwrap() = None;
+        assert!(
+            live.reconfiguration_guard().is_ok(),
+            "the lifecycle lock must be released after a rejection"
+        );
     }
 }
 pub mod speaker_features;
