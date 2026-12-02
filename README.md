@@ -2,7 +2,7 @@
 
 [Русский](#русский) · [English](#english) · [Скачать / Download](#download)
 
-![VØXSTEN REFORGED от NZDS/SOFTWARE. Графитовый знак Ø с бордовым срезом.](docs/showcase/reforged/hero.jpg)
+![VØXSTEN by NZDS/SOFTWARE. Sound into substance. Графитовый знак Ø с бордовой звуковой волной.](docs/showcase/hero.jpg)
 
 **VØXSTEN (VOXSTEN)** — бесплатное приложение с открытым исходным кодом для локального распознавания речи и транскрибации аудио и видео на Windows. Запишите разговор или откройте файл, отредактируйте расшифровку по таймкодам и сохраните текст либо субтитры.
 
