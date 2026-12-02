@@ -44,11 +44,11 @@ fn exported_codecs_decode_import_and_play_without_mutating_archive() {
         PathBuf::from(std::env::var_os("GIGAAM_TEST_MODELS").expect("set GIGAAM_TEST_MODELS"));
     let mut processor = NativeFileProcessor::load(&models).unwrap();
     let tracks = [(source, 0.0)];
-    for (format, codec) in [
-        (AudioExportFormat::Wav, "pcm_s16le"),
-        (AudioExportFormat::Mp3, "mp3"),
-        (AudioExportFormat::Ogg, "opus"),
-        (AudioExportFormat::Flac, "flac"),
+    for (format, container, codec) in [
+        (AudioExportFormat::Wav, "wav", "pcm_s16le"),
+        (AudioExportFormat::Mp3, "mp3", "mp3"),
+        (AudioExportFormat::Ogg, "ogg", "opus"),
+        (AudioExportFormat::Flac, "flac", "flac"),
     ] {
         let destination = root.join(format!("export.{}", format.extension()));
         let output = export_tracks(AudioExport {
@@ -64,7 +64,7 @@ fn exported_codecs_decode_import_and_play_without_mutating_archive() {
                 "-v",
                 "error",
                 "-show_entries",
-                "stream=codec_name",
+                "stream=codec_name,codec_type,channels,sample_rate:format=format_name,duration",
                 "-of",
                 "json",
             ])
@@ -77,11 +77,25 @@ fn exported_codecs_decode_import_and_play_without_mutating_archive() {
             String::from_utf8_lossy(&probe.stderr)
         );
         let metadata: serde_json::Value = serde_json::from_slice(&probe.stdout).unwrap();
-        assert_eq!(metadata["streams"][0]["codec_name"], codec);
+        let streams = metadata["streams"].as_array().expect("ffprobe streams");
+        assert_eq!(streams.len(), 1, "{codec}: {metadata}");
+        assert_eq!(streams[0]["codec_type"], "audio");
+        assert_eq!(streams[0]["codec_name"], codec);
+        assert_eq!(streams[0]["channels"], 1, "{codec}: {metadata}");
+        assert_eq!(metadata["format"]["format_name"], container);
+        let probe_duration: f64 = metadata["format"]["duration"]
+            .as_str()
+            .expect("ffprobe duration")
+            .parse()
+            .expect("numeric ffprobe duration");
+        assert!(
+            (probe_duration - 1.0).abs() < 0.15,
+            "{codec}: ffprobe duration {probe_duration}"
+        );
         let decoded = Command::new("ffmpeg")
             .args(["-v", "error", "-xerror", "-i"])
             .arg(&output)
-            .args(["-f", "null", "-"])
+            .args(["-map", "0:a:0", "-f", "null", "-"])
             .output()
             .expect("ffmpeg required");
         assert!(
@@ -134,7 +148,7 @@ fn exported_codecs_decode_import_and_play_without_mutating_archive() {
         }
         assert_eq!(std::fs::read(&tracks[0].0).unwrap(), original);
         println!(
-            "CODEC_PASS codec={codec} import_seconds={duration:.3} file={}",
+            "CODEC_PASS container={container} codec={codec} channels=1 probe_seconds={probe_duration:.3} import_seconds={duration:.3} file={}",
             output.display()
         );
     }
