@@ -18,6 +18,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [[bin]]
 name = "gigaam-desktop"
 path = "src/main.rs"
+required-features = ["tauri-shell"]
 
 [[bin]]
 name = "inference-spike"
