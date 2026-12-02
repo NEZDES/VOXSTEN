@@ -1,0 +1,157 @@
+{
+  "version": "0.3.2",
+  "kind": "native",
+  "count": 14,
+  "origin": "Real V\u00d8XSTEN 0.3.2 Windows build, isolated QA profile, real ASR on public speech fixtures. No IPC mocks.",
+  "capture": {
+    "host_display": "1024x768",
+    "viewport_override": "1440x960 via CDP Emulation.setDeviceMetricsOverride",
+    "note": "Real Windows build, real ASR results, real hardware state. Only the viewport size is imposed."
+  },
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 2060",
+    "total_vram_mb": 6144,
+    "directml_available_now": true,
+    "cuda_runtime_installed": false,
+    "active_provider": null
+  },
+  "models": [
+    {
+      "id": "v3_e2e_ctc.int8",
+      "bytes": 227222878
+    },
+    {
+      "id": "v3_ctc.int8",
+      "bytes": 227048903
+    }
+  ],
+  "recordings": [
+    {
+      "name": "Siarhei Besarab - noise study.wav",
+      "duration": 34.5135,
+      "status": "completed",
+      "model": "v3_e2e_ctc.int8"
+    },
+    {
+      "name": "Siarhei Besarab - introduction.wav",
+      "duration": 34.5135,
+      "status": "completed",
+      "model": "v3_e2e_ctc.int8"
+    }
+  ],
+  "licence": "Speech fixtures derive from Siarhei Besarab public recordings, CC BY-SA 4.0.",
+  "files": [
+    {
+      "path": "showcase-native/ru/01-home.png",
+      "sha256": "8adc84a4434697912e1df28f34f28acda7ca6244953d1f142f09a611f0b6d400",
+      "size": [
+        1440,
+        960
+      ]
+    },
+    {
+      "path": "showcase-native/ru/02-history.png",
+      "sha256": "bde9d16461560b01aee832115597894ef9fa971ff6c1493d8a9da94f3062510b",
+      "size": [
+        1440,
+        960
+      ]
+    },
+    {
+      "path": "showcase-native/ru/03-transcript.png",
+      "sha256": "deea16d98c0b8bfabd8e27b980186a454091569dbc27e598e888915a8147f703",
+      "size": [
+        1440,
+        960
+      ]
+    },
+    {
+      "path": "showcase-native/ru/04-compare.png",
+      "sha256": "50b2dca8d7b20a916b77df1767925000bf24f6ce42b586d37e6ab741574421f5",
+      "size": [
+        1440,
+        960
+      ]
+    },
+    {
+      "path": "showcase-native/ru/05-settings-appearance.png",
+      "sha256": "aa4d94059285a67c652f1865f1901b17ed3f65d5b68294401703d3b58ed03437",
+      "size": [
+        1440,
+        960
+      ]
+    },
+    {
+      "path": "showcase-native/ru/06-settings-recognition.png",
+      "sha256": "b308b1616e0360adc3e3ea8336329cd30c36a51cd73f339b68428c0ecde25243",
+      "size": [
+        1440,
+        960
+      ]
+    },
+    {
+      "path": "showcase-native/ru/07-settings-runtime.png",
+      "sha256": "63592a3cc50b6ebbb34728ab20735f66c77ae7bb67dc0d0e1f2f9b32fc9bd075",
+      "size": [
+        1440,
+        960
+      ]
+    },
+    {
+      "path": "showcase-native/en/01-home.png",
+      "sha256": "83c3d2bceb7a2ff84861bf3ff679ce94f240ad296cbf30775481e45dc2ddb7c8",
+      "size": [
+        1440,
+        960
+      ]
+    },
+    {
+      "path": "showcase-native/en/02-history.png",
+      "sha256": "314e80efb8a4a5ce9c4494a7315cebea55d84f74afca42bdcca10af9096d5dd9",
+      "size": [
+        1440,
+        960
+      ]
+    },
+    {
+      "path": "showcase-native/en/03-transcript.png",
+      "sha256": "1f6ba770ab19657360370411b563b10483c138fb9935ff2d8d6d88217cdb070e",
+      "size": [
+        1440,
+        960
+      ]
+    },
+    {
+      "path": "showcase-native/en/04-compare.png",
+      "sha256": "4fff66eee75490c245d82fe2d1b1c7656f4968e312fd4eabdc43fb3c04f05367",
+      "size": [
+        1440,
+        960
+      ]
+    },
+    {
+      "path": "showcase-native/en/05-settings-appearance.png",
+      "sha256": "6e25852742c204b31300257cb8b0afc40e07fd9d5def3c4a536773590fef384e",
+      "size": [
+        1440,
+        960
+      ]
+    },
+    {
+      "path": "showcase-native/en/06-settings-recognition.png",
+      "sha256": "8dc51cdefd11539e939536697ce1bcf4f3b578381202a3eb7275473f6a3db1cd",
+      "size": [
+        1440,
+        960
+      ]
+    },
+    {
+      "path": "showcase-native/en/07-settings-runtime.png",
+      "sha256": "2d161cbaf38c782ca6367f2e79cc2cc3228ab26010c482eb9ef38049d0234fae",
+      "size": [
+        1440,
+        960
+      ]
+    }
+  ]
+}

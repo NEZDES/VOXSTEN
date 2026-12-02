@@ -2,7 +2,7 @@
 
 ## Windows x64 desktop
 
-The published v0.3.1 desktop app uses Tauri 2, Svelte, and the Rust core. Install Git, Node.js/npm, the Rust version in [rust-toolchain.toml](../rust-toolchain.toml), and the [Tauri Windows prerequisites](https://v2.tauri.app/start/prerequisites/), including the C++ workload and WebView2. Use Python 3 for the Windows packager.
+The published v0.3.2 desktop app uses Tauri 2, Svelte, and the Rust core. Install Git, Node.js/npm, the Rust version in [rust-toolchain.toml](../rust-toolchain.toml), and the [Tauri Windows prerequisites](https://v2.tauri.app/start/prerequisites/), including the C++ workload and WebView2. Use Python 3 for the Windows packager.
 
 From the repository root:
 
@@ -13,7 +13,7 @@ npm run tauri build
 python scripts/package-voxsten-windows.py
 ```
 
-Tauri writes the Windows release binary to `src-tauri/target/release/voxsten.exe` and the NSIS installer below `src-tauri/target/release/bundle/nsis/`. The packaging script collects the installer, writes the portable ZIP, and generates SHA-256 checksums under `dist/voxsten`. For the released source, use [tag v0.3.1](https://github.com/NEZDES/VOXSTEN/tree/v0.3.1).
+Tauri writes the Windows release binary to `src-tauri/target/release/voxsten.exe` and the NSIS installer below `src-tauri/target/release/bundle/nsis/`. The packaging script collects the installer, writes the portable ZIP, and generates SHA-256 checksums under `dist/voxsten`. For the released source, use [tag v0.3.2](https://github.com/NEZDES/VOXSTEN/tree/v0.3.2).
 
 The [third-party notices](THIRD_PARTY_NOTICES.md) cover the model and runtime provenance. Published Windows packages obtain their default model through the app after installation. Review the upstream component terms before redistributing a custom build.
 

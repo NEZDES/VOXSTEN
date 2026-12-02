@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.2 · REFORGED · 2026-12-02
+## [0.3.2](https://github.com/NEZDES/VOXSTEN/releases/tag/v0.3.2) · REFORGED · 2026-12-02
 
 Interface release. Recognition core, Flutter sources and Android targets are unchanged.
 
@@ -20,9 +20,7 @@ Interface release. Recognition core, Flutter sources and Android targets are unc
   verified inference are shown as distinct states.
 - **Localization:** complete RU/EN parity for the interface, persisted across restarts.
 
-Verification for this release is local only: `npm run check`, `npm run test` (120 tests),
-`npm run build`, the browser UI suite, and a native Windows run with real ASR on an isolated
-profile. No release assets were published.
+The Windows x64 [installer](https://github.com/NEZDES/VOXSTEN/releases/download/v0.3.2/voxsten-0.3.2-windows-x64-setup.exe), [portable ZIP](https://github.com/NEZDES/VOXSTEN/releases/download/v0.3.2/voxsten-0.3.2-windows-x64-portable.zip), and [SHA-256 checksums](https://github.com/NEZDES/VOXSTEN/releases/download/v0.3.2/SHA256SUMS.txt) are published. Native verification exercised real ASR via DirectML on an RTX 2060. [Verification details](docs/qa/0.3.2-reforged.md) · [Native showcase](docs/showcase/reforged/README.md).
 
 ## [0.3.1](https://github.com/NEZDES/VOXSTEN/releases/tag/v0.3.1) · 2026-12-01
 
