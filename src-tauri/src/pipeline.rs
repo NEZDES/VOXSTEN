@@ -2,7 +2,7 @@ use std::{
     f32::consts::PI,
     fs,
     io::{Seek, SeekFrom, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use std::convert::TryInto;
@@ -1599,7 +1599,14 @@ fn trace_levels(samples: &[f32]) -> (f64, f64) {
 
 /// Compare paths component-by-component so `/base-evil` never passes as a
 /// child of `/base` (a plain `Path::starts_with` string-prefix mistake).
+/// A `..` component is rejected outright: `/base/../outside` shares `/base`
+/// as a component prefix but names a directory outside it.
 fn trace_is_inside(dir: &Path, base: &Path) -> bool {
+    if dir.components().any(|c| matches!(c, Component::ParentDir)) {
+        return false;
+    }
+    let dir = trace_normalize_path(dir);
+    let base = trace_normalize_path(base);
     let mut dir = dir.components();
     for component in base.components() {
         match dir.next() {
@@ -1608,6 +1615,48 @@ fn trace_is_inside(dir: &Path, base: &Path) -> bool {
         }
     }
     dir.next().is_some()
+}
+
+/// Windows canonicalization returns verbatim paths (`\\?\C:\...`) while the
+/// configured trace path is a plain absolute path. Strip the verbatim prefix
+/// so both forms compare component-for-component. No-op on other platforms.
+#[cfg(windows)]
+fn trace_normalize_path(path: &Path) -> PathBuf {
+    use std::path::Prefix;
+    let mut components = path.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return path.to_path_buf();
+    };
+    let head = match prefix.kind() {
+        Prefix::VerbatimDisk(drive) => format!("{}:\\", drive as char),
+        Prefix::VerbatimUNC(server, share) => format!(
+            r"\\{}\{}",
+            server.to_string_lossy(),
+            share.to_string_lossy()
+        ),
+        _ => return path.to_path_buf(),
+    };
+    // Skip the root that follows the prefix, then append the remainder.
+    let _ = components.next();
+    PathBuf::from(head).join(components.as_path())
+}
+
+#[cfg(not(windows))]
+fn trace_normalize_path(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
+/// Reject `..` before a trace path is joined or created. A lexical
+/// containment check cannot treat `..` as an ordinary component, and
+/// `create_dir` would resolve it to a directory outside the profile base.
+fn trace_reject_parent_dir(path: &Path) -> std::io::Result<()> {
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("trace path must not contain '..': {}", path.display()),
+        ));
+    }
+    Ok(())
 }
 
 /// Reject a path (or any existing ancestor) that is a symlink. Tracing must
@@ -1683,10 +1732,36 @@ fn trace_prepare_dir(path: &Path) -> std::io::Result<()> {
 
 /// Create the configured trace directory if needed (never following a
 /// symlink, never widening permissions), then create a brand-new run
-/// subdirectory inside it. Returns the canonicalized run dir so callers can
-/// report the exact location that was written.
-fn trace_create_run_dir(configured: &Path) -> std::io::Result<PathBuf> {
+/// subdirectory inside it. Both the configured directory and the created run
+/// directory are revalidated against the canonical profile base before any
+/// trace file is opened, so a lexical containment pass cannot be turned into
+/// an escape. Returns the canonicalized run dir so callers can report the
+/// exact location that was written.
+fn trace_create_run_dir(configured: &Path, base: &Path) -> std::io::Result<PathBuf> {
+    trace_reject_parent_dir(configured)?;
+    let canonical_base = fs::canonicalize(base)?;
+    if !trace_is_inside(configured, &canonical_base) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "trace dir {} must stay inside profile base {}",
+                configured.display(),
+                canonical_base.display()
+            ),
+        ));
+    }
     trace_prepare_dir(configured)?;
+    let canonical_dir = fs::canonicalize(configured)?;
+    if !trace_is_inside(&canonical_dir, &canonical_base) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "trace dir {} resolves outside profile base {}",
+                canonical_dir.display(),
+                canonical_base.display()
+            ),
+        ));
+    }
     // A run directory is unique per live model load. The timestamp, process
     // id, atomic sequence and random nonce make collisions vanishingly
     // unlikely; if one still happens, create_dir fails and tracing stays off
@@ -1697,10 +1772,21 @@ fn trace_create_run_dir(configured: &Path) -> std::io::Result<PathBuf> {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let name = format!("{TRACE_RUN_PREFIX}{unique}-{nonce:x}");
-    let run = configured.join(name);
+    let run = canonical_dir.join(name);
     fs::create_dir(&run)?;
     trace_restrict_dir(&run)?;
-    fs::canonicalize(&run)
+    let canonical_run = fs::canonicalize(&run)?;
+    if !trace_is_inside(&canonical_run, &canonical_base) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "trace run dir {} resolves outside profile base {}",
+                canonical_run.display(),
+                canonical_base.display()
+            ),
+        ));
+    }
+    Ok(canonical_run)
 }
 
 struct LiveAsrInputTrace {
@@ -1721,6 +1807,7 @@ struct LiveAsrInputTrace {
 impl LiveAsrInputTrace {
     fn open(
         dir: &Path,
+        base: &Path,
         pcm_enabled: bool,
         variant: &str,
         provider: &str,
@@ -1731,7 +1818,7 @@ impl LiveAsrInputTrace {
     ) -> std::io::Result<Self> {
         // Open a brand-new, exclusive run directory. No previous file is
         // deleted, truncated or overwritten: a collision fails closed.
-        let run = trace_create_run_dir(dir)?;
+        let run = trace_create_run_dir(dir, base)?;
         let manifest = trace_create_file(&run.join("windows.jsonl"))?;
         let pcm = if pcm_enabled {
             Some(trace_create_file(&run.join("windows.f32"))?)
@@ -1919,6 +2006,14 @@ fn live_input_trace_from_env(
         eprintln!("asr input trace: disabled; profile base and trace dir must be absolute");
         return None;
     }
+    if let Err(error) = trace_reject_parent_dir(&base_raw) {
+        eprintln!("asr input trace: disabled; invalid profile base: {error}");
+        return None;
+    }
+    if let Err(error) = trace_reject_parent_dir(&dir_raw) {
+        eprintln!("asr input trace: disabled; invalid trace dir: {error}");
+        return None;
+    }
     let profile = match crate::profile_identity::resolve_profile() {
         Ok(profile) if profile.isolated => profile,
         Ok(_) => {
@@ -1938,8 +2033,10 @@ fn live_input_trace_from_env(
         return None;
     }
     // Validate containment before creating the trace dir. The configured
-    // directory may not exist yet, so compare its lexical path to the
-    // canonical base (both are absolute and free of symlinked ancestors).
+    // directory may not exist yet, so compare its normalized lexical path to
+    // the canonical base. `trace_create_run_dir` canonicalizes the created
+    // directory and revalidates it inside the same base before any trace file
+    // is opened.
     let canonical_base = match fs::canonicalize(&base_raw) {
         Ok(base) => base,
         Err(error) => {
@@ -1955,15 +2052,14 @@ fn live_input_trace_from_env(
         );
         return None;
     }
-    if let Err(error) =
-        trace_no_symlink_ancestors(&dir_raw).and_then(|()| trace_prepare_dir(&dir_raw))
-    {
+    if let Err(error) = trace_prepare_dir(&dir_raw) {
         eprintln!("asr input trace: disabled; cannot prepare trace dir: {error}");
         return None;
     }
     let pcm_enabled = trace_env_truthy("VOXSTEN_ASR_INPUT_TRACE_PCM");
     match LiveAsrInputTrace::open(
         &dir_raw,
+        &canonical_base,
         pcm_enabled,
         variant.id(),
         provider,
@@ -3134,7 +3230,7 @@ mod live_input_trace_tests {
         let dir = trace_dir("metadata");
         {
             let mut trace =
-                LiveAsrInputTrace::open(&dir, false, "v3", "CPU", "cpu", "profile", 8, 1_000)
+                LiveAsrInputTrace::open(&dir, dir.parent().unwrap(), false, "v3", "CPU", "cpu", "profile", 8, 1_000)
                     .unwrap();
             trace.record(
                 SourceTrack::Microphone,
@@ -3193,7 +3289,7 @@ mod live_input_trace_tests {
 
         let run = {
             let mut trace =
-                LiveAsrInputTrace::open(&dir, false, "v3", "CPU", "cpu", "profile", 8, 1_000)
+                LiveAsrInputTrace::open(&dir, dir.parent().unwrap(), false, "v3", "CPU", "cpu", "profile", 8, 1_000)
                     .unwrap();
             trace.record(
                 SourceTrack::Microphone,
@@ -3231,7 +3327,7 @@ mod live_input_trace_tests {
         for _ in 0..3 {
             let run = {
                 let trace =
-                    LiveAsrInputTrace::open(&dir, false, "v3", "CPU", "cpu", "profile", 8, 1_000)
+                    LiveAsrInputTrace::open(&dir, dir.parent().unwrap(), false, "v3", "CPU", "cpu", "profile", 8, 1_000)
                         .unwrap();
                 trace.dir.clone()
             };
@@ -3265,7 +3361,7 @@ mod live_input_trace_tests {
         let dir = trace_dir("perms");
         let run = {
             let _trace =
-                LiveAsrInputTrace::open(&dir, true, "v3", "CPU", "cpu", "profile", 8, 1_000)
+                LiveAsrInputTrace::open(&dir, dir.parent().unwrap(), true, "v3", "CPU", "cpu", "profile", 8, 1_000)
                     .unwrap();
             _trace.dir.clone()
         };
@@ -3294,7 +3390,7 @@ mod live_input_trace_tests {
         fs::create_dir(&base).unwrap();
         std::os::unix::fs::symlink(&base, &dir).unwrap();
         assert!(
-            LiveAsrInputTrace::open(&dir, false, "v3", "CPU", "cpu", "profile", 8, 1_000).is_err(),
+            LiveAsrInputTrace::open(&dir, dir.parent().unwrap(), false, "v3", "CPU", "cpu", "profile", 8, 1_000).is_err(),
             "must not follow a symlinked trace dir"
         );
         // Nothing was written through the link.
@@ -3308,7 +3404,7 @@ mod live_input_trace_tests {
         let dir = trace_dir("pcm");
         {
             let mut trace =
-                LiveAsrInputTrace::open(&dir, true, "v3", "CPU", "cpu", "profile", 8, 500).unwrap();
+                LiveAsrInputTrace::open(&dir, dir.parent().unwrap(), true, "v3", "CPU", "cpu", "profile", 8, 500).unwrap();
             trace.record(
                 SourceTrack::Microphone,
                 "session-1",
@@ -3348,7 +3444,7 @@ mod live_input_trace_tests {
         let dir = trace_dir("limit");
         {
             let mut trace =
-                LiveAsrInputTrace::open(&dir, false, "v3", "CPU", "cpu", "profile", 2, 1_000)
+                LiveAsrInputTrace::open(&dir, dir.parent().unwrap(), false, "v3", "CPU", "cpu", "profile", 2, 1_000)
                     .unwrap();
             for _ in 0..3 {
                 trace.record(
@@ -3405,5 +3501,65 @@ mod live_input_trace_tests {
         let _ = fs::remove_dir_all(&base);
         let _ = fs::remove_dir_all(&outside);
         let _ = fs::remove_dir_all(&sibling_prefix);
+    }
+
+    #[test]
+    fn parent_dir_trace_path_cannot_escape_profile_base() {
+        let base = trace_dir("parent-base");
+        fs::create_dir(&base).unwrap();
+        let outside = base.parent().unwrap().join(format!(
+            "{}-escape",
+            base.file_name().unwrap().to_string_lossy()
+        ));
+        let _ = fs::remove_dir_all(&outside);
+        // `/base/../base-escape` shares `/base` as a component prefix but
+        // resolves to a sibling outside it.
+        let configured = base.join("..").join(outside.file_name().unwrap());
+
+        assert!(
+            !trace_is_inside(&configured, &base),
+            "'..' must never count as containment"
+        );
+        let error = trace_create_run_dir(&configured, &base).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(
+            !outside.exists(),
+            "trace path must not create a directory outside the profile base"
+        );
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn run_dir_outside_profile_base_is_rejected_before_creation() {
+        let base = trace_dir("run-base");
+        let outside = trace_dir("run-outside");
+        fs::create_dir(&base).unwrap();
+        fs::create_dir(&outside).unwrap();
+
+        let error = trace_create_run_dir(&outside, &base).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(
+            fs::read_dir(&outside).unwrap().count(),
+            0,
+            "a trace dir outside the base must not be populated"
+        );
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_canonical_prefix_still_counts_as_inside() {
+        // Confirmed live failure: an ordinary `F:\...` trace path was
+        // rejected against the canonical `\\?\F:\...` profile base.
+        let f_base = Path::new(r"\\?\F:\Voxsten\profiles\isolated");
+        assert!(trace_is_inside(
+            Path::new(r"F:\Voxsten\profiles\isolated\diagnostics\asr-input"),
+            f_base
+        ));
+        let base = Path::new(r"\\?\C:\profile");
+        assert!(trace_is_inside(Path::new(r"C:\profile\trace"), base));
+        assert!(!trace_is_inside(Path::new(r"C:\profile-evil"), base));
     }
 }
