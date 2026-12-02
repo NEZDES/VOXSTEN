@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
 
+import { openLibraryTree } from './reforged/legacy-ui';
+
 test('IndexedDB v1 upgrade preserves existing recording identity and metadata', async ({ page }) => {
 	await page.goto('/capture-harness.html');
 	await page.evaluate(async () => {
@@ -48,15 +50,22 @@ test('manual order persists through search and reload', async ({ page }) => {
 		await putBrowserRecording({ id: 'order-b', name: 'Beta', created_ms: 2, duration_seconds: 1 });
 	});
 	await page.reload();
+	await openLibraryTree(page);
 	await expect(page.getByTestId('recording-item').first()).toContainText('Alpha');
-	const rows = page.getByRole('treeitem');
-	await rows.filter({ hasText: 'Alpha' }).dragTo(rows.filter({ hasText: 'Beta' }), { targetPosition: { x: 20, y: 30 } });
+	const alpha = await page.locator('[data-tree-id="order-a"]').boundingBox();
+	const beta = await page.locator('[data-tree-id="order-b"]').boundingBox();
+	if (!alpha || !beta) throw new Error('Both recordings must be visible to reorder');
+	await page.mouse.move(alpha.x + alpha.width / 2, alpha.y + alpha.height / 2);
+	await page.mouse.down();
+	await page.mouse.move(beta.x + beta.width / 2, beta.y + beta.height * 0.9, { steps: 8 });
+	await page.mouse.up();
 	await expect(page.getByTestId('recording-item').first()).toContainText('Beta');
 	await page.locator('.search input').fill('Alpha');
 	await expect(page.getByTestId('recording-item')).toHaveCount(1);
 	await page.locator('.search input').fill('');
 	await expect(page.getByTestId('recording-item').first()).toContainText('Beta');
 	await page.reload();
+	await openLibraryTree(page);
 	await expect(page.getByTestId('recording-item').first()).toContainText('Beta');
 });
 
@@ -217,11 +226,11 @@ test('browser file import does not require native model or Desktop dialog', asyn
 	const errors: string[] = [];
 	page.on('pageerror', (error) => errors.push(error.message));
 	const chooser = page.waitForEvent('filechooser');
-	await page.getByRole('button', { name: 'Открыть', exact: true }).click();
-	await (await chooser).setFiles({ name: 'imported.wav', mimeType: 'audio/wav', buffer: Buffer.from([82, 73, 70, 70, 0, 0, 0, 0]) });
-	await expect(page.getByTestId('recording-item')).toContainText('imported.wav');
+	await page.getByRole('region', { name: 'Запись и импорт' }).getByRole('button', { name: 'Открыть файл', exact: true }).click();
+	await (await chooser).setFiles('tests/fixtures/russian-clean.wav');
+	await expect(page.getByTestId('recording-item')).toContainText('russian-clean.wav');
 	await page.reload();
-	await expect(page.getByTestId('recording-item')).toContainText('imported.wav');
+	await expect(page.getByTestId('recording-item')).toContainText('russian-clean.wav');
 	expect(errors).toEqual([]);
 });
 
@@ -232,7 +241,7 @@ test('disabled theme localStorage does not block browser initialization', async 
 	});
 	await page.goto('/');
 	await expect(page.getByTestId('web-mode-banner')).toBeVisible();
-	await expect(page.getByRole('button', { name: 'Открыть', exact: true })).toBeEnabled();
+	await expect(page.getByRole('region', { name: 'Запись и импорт' }).getByRole('button', { name: 'Открыть файл', exact: true })).toBeEnabled();
 });
 
 test('recording rename updates metadata and logical journal together', async ({ page }) => {
