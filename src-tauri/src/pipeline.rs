@@ -1,9 +1,9 @@
 use std::{
     f32::consts::PI,
     fs,
-    io::Seek,
+    io::{Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use std::convert::TryInto;
 use webm_iterable::{matroska_spec::{EbmlTag, Master, MatroskaSpec, SimpleBlock}, WebmIterator};
@@ -1532,6 +1532,338 @@ impl Default for FileStreamState {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Opt-in live ASR input evidence.
+//
+// Records the exact 16 kHz mono windows that `transcribe_live_ready` hands to
+// the native CTC model, so two runs (for example a consented Telemost session
+// on different builds) can be compared sample-for-sample. Disabled unless all
+// of the following hold:
+//   VOXSTEN_ASR_INPUT_TRACE=1
+//   VOXSTEN_PROFILE_BASE=<absolute isolated profile base>
+//   VOXSTEN_ASR_INPUT_TRACE_DIR=<absolute dir inside that base>
+// Exact PCM additionally requires VOXSTEN_ASR_INPUT_TRACE_PCM=1.
+// Without that flag only metadata (track, timestamps, sample counts, SHA-256 of
+// the window) is written, never audio. Both manifest length and PCM bytes are
+// capped, so a long session cannot fill the disk.
+// ---------------------------------------------------------------------------
+
+const TRACE_VERSION: u32 = 1;
+const TRACE_MAX_WINDOWS: usize = 512;
+const TRACE_MAX_PCM_SAMPLES: u64 = (SAMPLE_RATE as u64) * 300; // 5 minutes of 16 kHz mono
+
+fn trace_env_truthy(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|raw| {
+        let s = raw.to_string_lossy();
+        let trimmed = s.trim();
+        !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
+    })
+}
+
+fn trace_sha256_hex(samples: &[f32]) -> String {
+    let mut hasher = Sha256::new();
+    for sample in samples {
+        hasher.update(sample.to_le_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn trace_levels(samples: &[f32]) -> (f64, f64) {
+    if samples.is_empty() {
+        return (0.0, 0.0);
+    }
+    let mut sum_sq = 0.0f64;
+    let mut peak = 0.0f64;
+    for &sample in samples {
+        let value = sample as f64;
+        sum_sq += value * value;
+        peak = peak.max(value.abs());
+    }
+    ((sum_sq / samples.len() as f64).sqrt(), peak)
+}
+
+fn trace_dir_inside_base(dir: &Path, base: &Path) -> bool {
+    match (fs::canonicalize(dir), fs::canonicalize(base)) {
+        (Ok(dir), Ok(base)) => dir.starts_with(base),
+        _ => false,
+    }
+}
+
+struct LiveAsrInputTrace {
+    dir: PathBuf,
+    manifest: fs::File,
+    pcm: Option<fs::File>,
+    pcm_bytes: u64,
+    pcm_samples: u64,
+    max_windows: usize,
+    max_pcm_samples: u64,
+    windows: usize,
+    seq: u64,
+    stop_reason: Option<&'static str>,
+    disabled: bool,
+    summary: (String, String, String, String),
+}
+
+impl LiveAsrInputTrace {
+    fn open(
+        dir: &Path,
+        pcm_enabled: bool,
+        variant: &str,
+        provider: &str,
+        device: &str,
+        profile_id: &str,
+        max_windows: usize,
+        max_pcm_samples: u64,
+    ) -> std::io::Result<Self> {
+        fs::create_dir_all(dir)?;
+        let manifest = fs::File::create(dir.join("windows.jsonl"))?;
+        let pcm = if pcm_enabled {
+            Some(fs::File::create(dir.join("windows.f32"))?)
+        } else {
+            None
+        };
+        let header = serde_json::json!({
+            "v": TRACE_VERSION,
+            "kind": "voxsten.live_asr_input_trace",
+            "created_unix_ms": SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0),
+            "sample_rate": SAMPLE_RATE,
+            "channels": 1,
+            "sample_format": if pcm_enabled { "f32le" } else { "none" },
+            "variant": variant,
+            "provider": provider,
+            "device": device,
+            "profile_id": profile_id,
+            "isolated_profile": true,
+            "max_windows": max_windows,
+            "max_pcm_samples": max_pcm_samples,
+        });
+        fs::write(
+            dir.join("trace-header.json"),
+            serde_json::to_vec_pretty(&header).unwrap_or_default(),
+        )?;
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            manifest,
+            pcm,
+            pcm_bytes: 0,
+            pcm_samples: 0,
+            max_windows,
+            max_pcm_samples,
+            windows: 0,
+            seq: 0,
+            stop_reason: None,
+            disabled: false,
+            summary: (
+                variant.to_owned(),
+                provider.to_owned(),
+                device.to_owned(),
+                profile_id.to_owned(),
+            ),
+        })
+    }
+
+    fn record(
+        &mut self,
+        track: SourceTrack,
+        session_id: &str,
+        start_seconds: f64,
+        end_seconds: f64,
+        samples: &[f32],
+    ) {
+        if self.disabled {
+            return;
+        }
+        if self.stop_reason.is_some() {
+            return;
+        }
+        if self.windows >= self.max_windows {
+            self.finish_with_reason("window_limit");
+            return;
+        }
+        self.windows += 1;
+        self.seq += 1;
+        let (rms, peak) = trace_levels(samples);
+        // A SHA-256 of the window is only written together with the exact PCM
+        // opt-in; metadata-only runs stay free of any audio-derived digest.
+        let hash = self.pcm.as_ref().map(|_| trace_sha256_hex(samples));
+        let mut pcm_span = None;
+        if let Some(file) = self.pcm.as_mut() {
+            let len = samples.len() as u64;
+            if self.pcm_samples + len <= self.max_pcm_samples {
+                let offset = self.pcm_bytes;
+                let mut bytes = Vec::with_capacity(samples.len() * 4);
+                for sample in samples {
+                    bytes.extend_from_slice(&sample.to_le_bytes());
+                }
+                match file.write_all(&bytes) {
+                    Ok(()) => {
+                        self.pcm_bytes += bytes.len() as u64;
+                        self.pcm_samples += len;
+                        pcm_span = Some((offset, len));
+                    }
+                    Err(error) => {
+                        // Roll back any partial write so later windows keep
+                        // offsets that match the manifest.
+                        let _ = file.set_len(offset);
+                        let _ = file.seek(SeekFrom::Start(offset));
+                        eprintln!("asr input trace: pcm write failed: {error}");
+                    }
+                }
+            }
+        }
+        let mut line = serde_json::json!({
+            "v": TRACE_VERSION,
+            "event": "window",
+            "seq": self.seq,
+            "track": track,
+            "session_id": session_id,
+            "start_s": start_seconds,
+            "end_s": end_seconds,
+            "samples": samples.len(),
+            "duration_s": samples.len() as f64 / SAMPLE_RATE as f64,
+            "rms": rms,
+            "peak": peak,
+        });
+        if let Some(hash) = hash {
+            line["sha256"] = serde_json::json!(hash);
+        }
+        if let Some((offset, len)) = pcm_span {
+            line["pcm_offset_bytes"] = serde_json::json!(offset);
+            line["pcm_samples"] = serde_json::json!(len);
+        } else if self.pcm.is_some() {
+            line["pcm_truncated"] = serde_json::json!(true);
+        }
+        if let Err(error) = writeln!(self.manifest, "{line}").and_then(|()| self.manifest.flush()) {
+            eprintln!("asr input trace: manifest write failed, trace disabled: {error}");
+            self.disabled = true;
+            return;
+        }
+        if self.windows >= self.max_windows {
+            self.finish_with_reason("window_limit");
+        }
+    }
+
+    fn finish_with_reason(&mut self, reason: &'static str) {
+        if self.stop_reason.is_some() || self.disabled {
+            return;
+        }
+        self.stop_reason = Some(reason);
+        let line = serde_json::json!({
+            "v": TRACE_VERSION,
+            "event": "stopped",
+            "reason": reason,
+            "windows": self.windows,
+            "pcm_samples": self.pcm_samples,
+        });
+        let _ = writeln!(self.manifest, "{line}").and_then(|()| self.manifest.flush());
+    }
+}
+
+impl Drop for LiveAsrInputTrace {
+    fn drop(&mut self) {
+        let summary = serde_json::json!({
+            "v": TRACE_VERSION,
+            "kind": "voxsten.live_asr_input_trace_summary",
+            "variant": self.summary.0,
+            "provider": self.summary.1,
+            "device": self.summary.2,
+            "profile_id": self.summary.3,
+            "windows": self.windows,
+            "pcm_samples": self.pcm_samples,
+            "pcm_bytes": self.pcm_bytes,
+            "stopped": self.stop_reason,
+            "disabled": self.disabled,
+        });
+        let _ = fs::write(
+            self.dir.join("trace-summary.json"),
+            serde_json::to_vec_pretty(&summary).unwrap_or_default(),
+        );
+    }
+}
+
+fn live_input_trace_from_env(
+    variant: ModelVariant,
+    provider: &str,
+    device: &str,
+) -> Option<LiveAsrInputTrace> {
+    if !trace_env_truthy("VOXSTEN_ASR_INPUT_TRACE") {
+        return None;
+    }
+    let Some(base_raw) = std::env::var_os("VOXSTEN_PROFILE_BASE").map(PathBuf::from) else {
+        eprintln!(
+            "asr input trace: disabled; VOXSTEN_PROFILE_BASE (isolated profile) is required"
+        );
+        return None;
+    };
+    let Some(dir_raw) = std::env::var_os("VOXSTEN_ASR_INPUT_TRACE_DIR").map(PathBuf::from) else {
+        eprintln!("asr input trace: disabled; VOXSTEN_ASR_INPUT_TRACE_DIR is required");
+        return None;
+    };
+    if !base_raw.is_absolute() || !dir_raw.is_absolute() {
+        eprintln!("asr input trace: disabled; profile base and trace dir must be absolute");
+        return None;
+    }
+    let profile = match crate::profile_identity::resolve_profile() {
+        Ok(profile) if profile.isolated => profile,
+        Ok(_) => {
+            eprintln!("asr input trace: disabled; profile is not isolated");
+            return None;
+        }
+        Err(error) => {
+            eprintln!("asr input trace: disabled; profile resolution failed: {error}");
+            return None;
+        }
+    };
+    if let Err(error) = fs::create_dir_all(&base_raw) {
+        eprintln!("asr input trace: disabled; cannot create profile base: {error}");
+        return None;
+    }
+    if let Err(error) = fs::create_dir_all(&dir_raw) {
+        eprintln!("asr input trace: disabled; cannot create trace dir: {error}");
+        return None;
+    }
+    if !trace_dir_inside_base(&dir_raw, &base_raw) {
+        eprintln!(
+            "asr input trace: disabled; trace dir {} must stay inside isolated profile base {}",
+            dir_raw.display(),
+            base_raw.display()
+        );
+        return None;
+    }
+    let pcm_enabled = trace_env_truthy("VOXSTEN_ASR_INPUT_TRACE_PCM");
+    match LiveAsrInputTrace::open(
+        &dir_raw,
+        pcm_enabled,
+        variant.id(),
+        provider,
+        device,
+        &profile.profile_id,
+        TRACE_MAX_WINDOWS,
+        TRACE_MAX_PCM_SAMPLES,
+    ) {
+        Ok(trace) => {
+            eprintln!(
+                "asr input trace: writing to {} (pcm={pcm_enabled})",
+                dir_raw.display()
+            );
+            Some(trace)
+        }
+        Err(error) => {
+            eprintln!("asr input trace: disabled; open failed: {error}");
+            None
+        }
+    }
+}
+
 pub struct NativeFileProcessor {
     asr: Session,
     vad: Session,
@@ -1552,6 +1884,7 @@ pub struct NativeFileProcessor {
     intra_threads: Option<usize>,
     custom_precision: Option<String>,
     custom_native_punct: Option<bool>,
+    input_trace: Option<LiveAsrInputTrace>,
 }
 
 impl NativeFileProcessor {
@@ -1582,7 +1915,9 @@ impl NativeFileProcessor {
     }
 
     pub fn load_live_variant(model_dir: &Path, variant: ModelVariant) -> Result<Self> {
-        Self::load_with_threads(model_dir, variant, Some(2))
+        let mut processor = Self::load_with_threads(model_dir, variant, Some(2))?;
+        processor.enable_live_input_trace();
+        Ok(processor)
     }
 
     pub fn load_live_with_config(
@@ -1591,7 +1926,17 @@ impl NativeFileProcessor {
         device_config: DeviceConfig,
         cuda_dir: Option<&Path>,
     ) -> Result<Self> {
-        Self::load_with_config(model_dir, variant, device_config, cuda_dir, Some(2))
+        let mut processor =
+            Self::load_with_config(model_dir, variant, device_config, cuda_dir, Some(2))?;
+        processor.enable_live_input_trace();
+        Ok(processor)
+    }
+
+    /// Arms the opt-in live input trace. No-op unless the trace env vars are
+    /// present and point inside an isolated profile.
+    fn enable_live_input_trace(&mut self) {
+        self.input_trace =
+            live_input_trace_from_env(self.variant, &self.provider, &self.device_name);
     }
 
     fn load_with_threads(
@@ -1667,6 +2012,7 @@ impl NativeFileProcessor {
             intra_threads,
             custom_precision: None,
             custom_native_punct: None,
+            input_trace: None,
         })
     }
 
@@ -1712,6 +2058,7 @@ impl NativeFileProcessor {
             intra_threads: None,
             custom_precision: Some("custom".to_string()),
             custom_native_punct: Some(has_upper_or_punct),
+            input_trace: None,
         })
     }
 
@@ -1961,7 +2308,17 @@ impl NativeFileProcessor {
             if absolute_end <= emitted_seconds || (!flush && !natural_end && !forced_end) {
                 continue;
             }
-            let phrases = self.transcribe_chunk(&audio[chunk.start..chunk.end])?;
+            let input = &audio[chunk.start..chunk.end];
+            if let Some(trace) = self.input_trace.as_mut() {
+                trace.record(
+                    source_track,
+                    transcription_id,
+                    absolute_start,
+                    absolute_end,
+                    input,
+                );
+            }
+            let phrases = self.transcribe_chunk(input)?;
             for (phrase_start, phrase_end, text) in phrases { segments.push(
                 TranscriptSegment::new(
                     transcription_id,
@@ -2595,5 +2952,162 @@ mod selection_tests {
             .all(|(start, end, _)| start <= end && *end <= 1.0 + 1e-6));
         drop(processor);
         let _ = fs::remove_dir_all(directory);
+    }
+}
+
+#[cfg(test)]
+mod live_input_trace_tests {
+    use super::*;
+
+    fn trace_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "voxsten-asr-trace-{name}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn sample_window(value: f32, len: usize) -> Vec<f32> {
+        (0..len).map(|index| value + index as f32 / 1000.0).collect()
+    }
+
+    fn manifest_lines(dir: &Path) -> Vec<serde_json::Value> {
+        fs::read_to_string(dir.join("windows.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn metadata_trace_writes_no_audio_by_default() {
+        let dir = trace_dir("metadata");
+        {
+            let mut trace =
+                LiveAsrInputTrace::open(&dir, false, "v3", "CPU", "cpu", "profile", 8, 1_000)
+                    .unwrap();
+            trace.record(
+                SourceTrack::Microphone,
+                "session-1",
+                1.5,
+                1.52,
+                &sample_window(0.25, 320),
+            );
+            trace.record(
+                SourceTrack::System,
+                "session-1",
+                1.5,
+                1.51,
+                &sample_window(-0.5, 160),
+            );
+        }
+        let lines = manifest_lines(&dir);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["event"], "window");
+        assert_eq!(lines[0]["track"], "microphone");
+        assert_eq!(lines[0]["samples"], 320);
+        assert!(
+            lines[0].get("sha256").is_none(),
+            "no audio-derived digest without PCM opt-in"
+        );
+        assert_eq!(lines[1]["track"], "system");
+        assert_eq!(lines[1]["samples"], 160);
+        assert!(!dir.join("windows.f32").exists(), "no PCM without opt-in");
+        let summary: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("trace-summary.json")).unwrap()).unwrap();
+        assert_eq!(summary["windows"], 2);
+        assert_eq!(summary["pcm_bytes"], 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pcm_capture_is_opt_in_and_bounded() {
+        let dir = trace_dir("pcm");
+        {
+            let mut trace =
+                LiveAsrInputTrace::open(&dir, true, "v3", "CPU", "cpu", "profile", 8, 500).unwrap();
+            trace.record(
+                SourceTrack::Microphone,
+                "session-1",
+                0.0,
+                0.02,
+                &sample_window(0.1, 320),
+            );
+            trace.record(
+                SourceTrack::Microphone,
+                "session-1",
+                0.02,
+                0.04,
+                &sample_window(0.2, 320),
+            );
+        }
+        let lines = manifest_lines(&dir);
+        assert_eq!(lines[0]["pcm_offset_bytes"], 0);
+        assert_eq!(lines[0]["pcm_samples"], 320);
+        assert_eq!(lines[0]["sha256"].as_str().unwrap().len(), 64);
+        assert!(lines[1].get("pcm_samples").is_none());
+        assert_eq!(lines[1]["pcm_truncated"], true);
+        assert_eq!(
+            fs::metadata(dir.join("windows.f32")).unwrap().len(),
+            320 * 4,
+            "PCM budget must bound the raw file"
+        );
+        let summary: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("trace-summary.json")).unwrap()).unwrap();
+        assert_eq!(summary["pcm_samples"], 320);
+        assert_eq!(summary["pcm_bytes"], 320 * 4);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window_cap_stops_the_manifest() {
+        let dir = trace_dir("limit");
+        {
+            let mut trace =
+                LiveAsrInputTrace::open(&dir, false, "v3", "CPU", "cpu", "profile", 2, 1_000)
+                    .unwrap();
+            for _ in 0..3 {
+                trace.record(
+                    SourceTrack::System,
+                    "session-1",
+                    0.0,
+                    0.02,
+                    &sample_window(0.0, 320),
+                );
+            }
+        }
+        let lines = manifest_lines(&dir);
+        let windows = lines.iter().filter(|line| line["event"] == "window").count();
+        assert_eq!(windows, 2);
+        let stopped = lines.iter().find(|line| line["event"] == "stopped").unwrap();
+        assert_eq!(stopped["reason"], "window_limit");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hash_is_deterministic_and_sample_sensitive() {
+        let a = sample_window(0.25, 640);
+        let mut b = a.clone();
+        b[17] += 0.000_001;
+        assert_eq!(trace_sha256_hex(&a), trace_sha256_hex(&a.clone()));
+        assert_ne!(trace_sha256_hex(&a), trace_sha256_hex(&b));
+    }
+
+    #[test]
+    fn trace_dir_must_stay_inside_profile_base() {
+        let base = trace_dir("base");
+        let inside = base.join("diagnostics/asr-input");
+        let outside = trace_dir("outside");
+        fs::create_dir_all(&inside).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        assert!(trace_dir_inside_base(&inside, &base));
+        assert!(!trace_dir_inside_base(&outside, &base));
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&outside);
     }
 }
