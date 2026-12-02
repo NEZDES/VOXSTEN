@@ -76,17 +76,37 @@ pub(crate) trait AudioBlockSource {
     fn next_block(&mut self) -> Result<Option<Vec<f32>>>;
 }
 
+/// True when the file is an Ogg container whose first packet is `OpusHead`.
+///
+/// Symphonia 0.6 demuxes Ogg but ships no Opus codec, so Ogg/Opus must be
+/// routed through `OpusBlockSource`. Detection keys on the identification
+/// header rather than the extension or bare `OggS` magic, so Ogg/Vorbis files
+/// still fall through to Symphonia.
+pub(crate) fn is_ogg_opus(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut window = [0u8; 512];
+    let mut filled = 0usize;
+    while filled < window.len() {
+        match file.read(&mut window[filled..]) {
+            Ok(0) => break,
+            Ok(count) => filled += count,
+            Err(_) => return false,
+        }
+    }
+    filled >= 4
+        && &window[..4] == b"OggS"
+        && window[..filled].windows(8).any(|slot| slot == b"OpusHead")
+}
+
 pub(crate) fn open_audio_blocks(path: &Path) -> Result<Box<dyn AudioBlockSource>> {
     if path.extension().and_then(|value| value.to_str()).is_some_and(|value| value.eq_ignore_ascii_case("webm")) {
         return Ok(Box::new(WebmOpusBlockSource::open(path)?));
     }
-    {
-        use std::io::Read;
-        let mut magic = [0u8; 4];
-        let mut file = std::fs::File::open(path)?;
-        if file.read(&mut magic)? == 4 && &magic == b"OggS" {
-            return Ok(Box::new(OpusBlockSource::open(path)?));
-        }
+    if is_ogg_opus(path) {
+        return Ok(Box::new(OpusBlockSource::open(path)?));
     }
     if path
         .extension()

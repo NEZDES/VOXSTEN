@@ -465,6 +465,45 @@ mod baseline_fixture_tests {
         assert!(load_wav(&path).is_err());
     }
 
+    /// Regression for routing real Ogg/Opus bytes through the shared streaming
+    /// decoder. Covers both the import path (`load_media`, 16 kHz) and the
+    /// compact/export path (`decode_mono_48k`, 48 kHz) that Symphonia cannot
+    /// handle because it ships no Opus codec.
+    #[test]
+    fn ogg_opus_import_and_compact_decode_roundtrip_actual_bytes() {
+        let dir = std::env::temp_dir().join(format!("gigaam-ogg-import-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tone.opus");
+        let input: Vec<f32> = (0..48_000)
+            .map(|i| (2.0 * PI * 440.0 * i as f32 / 48_000.0).sin() * 0.25)
+            .collect();
+        crate::live::encode_mono_48k(&input, &path, crate::live::ArchiveFormat::Ogg).unwrap();
+
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(&bytes[..4], b"OggS");
+        assert!(bytes.windows(8).any(|window| window == b"OpusHead"));
+        assert!(
+            bytes.len() < 12_000,
+            "compact archive: {} bytes",
+            bytes.len()
+        );
+
+        // Import path: load_media must decode the Opus bytes Symphonia can't.
+        let (mono16k, duration) = load_media(&path).unwrap();
+        assert_eq!(duration, Duration::from_secs(1));
+        assert_eq!(mono16k.len(), 16_000);
+        assert!(mono16k.iter().all(|sample| sample.is_finite()));
+
+        // Compact/export path: decode_mono_48k must decode at 48 kHz.
+        let mono48k = decode_mono_48k(&path).unwrap();
+        assert_eq!(mono48k.len(), 48_000);
+        let rms = (mono48k.iter().map(|s| s * s).sum::<f32>() / mono48k.len() as f32).sqrt();
+        assert!(rms > 0.05, "decoded RMS {rms} too low");
+
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(&dir).unwrap();
+    }
+
     #[test]
     #[ignore = "requires a local Yandex Telemost WebM fixture"]
     fn production_decoder_reads_telemost_webm_without_ffmpeg() {
@@ -512,9 +551,31 @@ fn load_pcm_wav(path: &Path) -> Result<(Vec<f32>, Duration)> {
     Ok((resample(mono, spec.sample_rate as usize)?, duration))
 }
 
+/// Stream any container through the shared block decoder and resample to
+/// 48 kHz. Reuses `OpusBlockSource` for Ogg/Opus and `WebmOpusBlockSource`
+/// for WebM, both of which Symphonia cannot decode.
+fn decode_streamed_48k(path: &Path) -> Result<Vec<f32>> {
+    let mut source = crate::streaming::open_audio_blocks(path)?;
+    let mut resampler = crate::streaming::BlockResampler::new(source.sample_rate(), 48_000)?;
+    let mut mono = Vec::new();
+    while let Some(block) = source.next_block()? {
+        mono.extend(resampler.push(&block)?);
+    }
+    mono.extend(resampler.finish()?);
+    if mono.is_empty() {
+        bail!("media contained no decodable audio");
+    }
+    Ok(mono)
+}
+
 fn load_media(path: &Path) -> Result<(Vec<f32>, Duration)> {
     if path.extension().and_then(|value| value.to_str()).is_some_and(|value| value.eq_ignore_ascii_case("webm")) {
         return load_webm_opus_for_stream(path);
+    }
+    if crate::streaming::is_ogg_opus(path) {
+        let mono = decode_streamed_48k(path)?;
+        let duration = Duration::from_secs_f64(mono.len() as f64 / 48_000.0);
+        return Ok((resample(mono, 48_000)?, duration));
     }
     let file = Box::new(fs::File::open(path)?);
     let stream = MediaSourceStream::new(file, Default::default());
@@ -642,6 +703,11 @@ pub(crate) fn resample_to(
 /// Decode any media file into mono 48 kHz f32, reusing the file-pipeline
 /// decoding and resampling. Used for mixing archived live tracks.
 pub(crate) fn decode_mono_48k(path: &Path) -> Result<Vec<f32>> {
+    // Ogg/Opus (the compact archive format) has no Symphonia codec; decode it
+    // through the shared streaming Opus path instead.
+    if crate::streaming::is_ogg_opus(path) {
+        return decode_streamed_48k(path);
+    }
     let file = Box::new(fs::File::open(path)?);
     let stream = MediaSourceStream::new(file, Default::default());
     let mut hint = Hint::new();
