@@ -5,10 +5,10 @@
 use gigaam_desktop_lib::{
     audio_export::{AudioExport, AudioExportFormat, export_tracks},
     domain::{Transcription, TranscriptionKind, TranscriptionStatus},
-    events::NoopSink,
     pipeline::NativeFileProcessor,
     playback::AudioPlayer,
     queue::FileProcessor,
+    service::NoopSink,
 };
 use std::{
     path::PathBuf,
