@@ -53,8 +53,9 @@ VOXSTEN_ASR_INPUT_TRACE_PCM=1 \
 - 512 windows per run, then a `stopped` event with `reason: "window_limit"`.
 - 5 minutes (4,800,000 samples / 19.2 MB) of PCM. Windows that would exceed
   the budget are still listed with `pcm_truncated: true` and no span.
-- The directory is truncated when a live model loads, so one process writes
-  one trace; restarting the app or starting a new live session replaces it.
+- Each traced model load creates a new `run-*` subdirectory. A restart or
+  a new live session does not replace previous traces. Output files are
+  created exclusively, never opened for truncation.
 - Windows are speech regions, not a continuous recording: silence between
   chunks is absent and adjacent windows may overlap by the chunker's padding.
   Use `start_s`/`end_s` to place windows on the session timeline when
