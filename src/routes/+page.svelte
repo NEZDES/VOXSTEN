@@ -34,6 +34,7 @@
 	import { RemoteEngine } from '#lib/remote-engine.ts';
 	import { replayToRemote } from '#lib/archive-replay.ts';
 	import { runtimeCapabilities } from '#lib/runtime-capabilities.ts';
+	import { createRecorderFailure, formatRecorderFailure, isVisibleRecorderFailure, type RecorderFailure, type RecorderFailureKind } from '#lib/recorder-failure.ts';
 	import { onMount, tick } from 'svelte';
 	import AppRail from '#lib/ui/AppRail.svelte';
 	import HomeWorkspace from '#lib/ui/HomeWorkspace.svelte';
@@ -80,6 +81,10 @@
 	let timelineMarkers = $derived(buildTimeline(sentenceView ? sentenceGroups.map(group => group[0].segment) : segments));
 	let query = $state('');
 	let error = $state('');
+	// Recorder failures are deliberately separate from the transient toast:
+	// they stay visible across status changes and auto-stop until dismissed.
+	let recorderFailure = $state.raw<RecorderFailure | null>(null);
+	let dismissedFailureAt = 0;
 	let locale = $state<'ru' | 'en'>('ru');
 	let preferencesReady = $state(false);
 	$effect(() => {
@@ -1627,6 +1632,45 @@
 		} catch { audioFailed(); }
 	}
 
+	function recorderFailureGuidance(failure: RecorderFailure): string {
+		if (locale === 'ru') {
+			if (failure.kind === 'start') return 'Запись не началась.';
+			if (failure.kind === 'archive') return 'Локальное сохранение остановлено. Уже записанный звук остаётся в истории.';
+			return 'Запись остановлена. Уже записанный звук остаётся в истории.';
+		}
+		if (failure.kind === 'start') return 'Recording did not start.';
+		if (failure.kind === 'archive') return 'Local saving stopped. Audio recorded so far remains in history.';
+		return 'Recording stopped. Audio recorded so far remains in history.';
+	}
+	function showRecorderFailure(failure: RecorderFailure) {
+		if (!isVisibleRecorderFailure(failure, dismissedFailureAt)) return;
+		recorderFailure = failure;
+	}
+	function adoptRecorderFailure(kind: RecorderFailureKind, cause: unknown) {
+		showRecorderFailure((browserMode ? webSession?.failure() : undefined) ?? createRecorderFailure(kind, cause));
+	}
+	function dismissRecorderFailure() {
+		dismissedFailureAt = Math.max(dismissedFailureAt, recorderFailure?.at ?? 0);
+		recorderFailure = null;
+	}
+	async function copyRecorderFailureDetails() {
+		if (!recorderFailure) return;
+		const text = formatRecorderFailure(recorderFailure);
+		try {
+			await navigator.clipboard.writeText(text);
+			notify(locale === 'ru' ? 'Технические детали скопированы' : 'Technical details copied');
+			return;
+		} catch { /* Fall back to the desktop clipboard below. */ }
+		if (!browserMode) {
+			try {
+				await invoke('copy_to_clipboard', { text });
+				notify(locale === 'ru' ? 'Технические детали скопированы' : 'Technical details copied');
+				return;
+			} catch { /* Report the copy failure below. */ }
+		}
+		error = locale === 'ru' ? 'Не удалось скопировать технические детали.' : 'Could not copy technical details.';
+	}
+
 	async function toggleRecording() {
 		if (busy || finalizing) return;
 		busy = true;
@@ -1668,8 +1712,8 @@
 				try {
 					await invoke('stop_live');
 					recording = false;
-				} catch {
-					error = locale === 'ru' ? 'Не удалось остановить запись.' : 'Could not stop recording.';
+				} catch (cause) {
+					adoptRecorderFailure('stop', cause);
 					const status = await invoke<{ recording: boolean } | null>('live_status').catch(() => null);
 					recording = status?.recording ?? false;
 				} finally {
@@ -1698,7 +1742,7 @@
 			recording = false;
 			modelReady = true;
 			paused = false;
-			error = `${locale === 'ru' ? 'Не удалось начать запись' : 'Could not start recording'}: ${String(cause)}`;
+			adoptRecorderFailure('start', cause);
 		} finally { busy = false; if (browserMode) finalizing = false; }
 	}
 
@@ -1804,7 +1848,10 @@
 				if (webSession?.status().recording === 'failed') {
 					recording = false;
 					paused = false;
-					error = locale === 'ru' ? 'Ошибка локального архива. Запись остановлена; сохранённый звук доступен в истории.' : 'Local archive error. Capture stopped; saved audio remains in history.';
+					// Keep the original structured failure instead of replacing it
+					// with a generic message on every poll tick.
+					const failure = webSession.failure();
+					if (failure) showRecorderFailure(failure);
 				}
 			}, 250);
 			return () => { window.clearInterval(timer); replayController?.abort(); if (replayEngine) void replayEngine.cancel(''); if (browserAudioUrl) URL.revokeObjectURL(browserAudioUrl); };
@@ -1875,8 +1922,8 @@
 					if (status.model_ready) modelReady = true;
 					paused = status.paused;
 					if (status.error) {
-						error = `${locale === 'ru' ? 'Ошибка записи' : 'Recording failed'}: ${status.error}`;
 						recording = false;
+						adoptRecorderFailure('capture', new Error(status.error));
 						void invoke('stop_live').then(() => refresh()).catch(() => {});
 					}
 				}
@@ -2191,6 +2238,23 @@
 			{/if}
 			{#if captureExitNotice}
 				<div class="alert-strip warn" role="status"><span>{captureExitNotice}</span><button type="button" class="ghost" aria-label={locale === 'ru' ? 'Закрыть уведомление' : 'Dismiss notice'} onclick={() => captureExitNotice = ''}><Icon name="close" size={16}/></button></div>
+			{/if}
+			{#if recorderFailure}
+				<section class="recorder-failure" role="alert" aria-live="assertive" aria-labelledby="recorder-failure-title">
+					<div class="recorder-failure-copy">
+						<strong id="recorder-failure-title">{locale === 'ru' ? 'Ошибка записи' : 'Recording error'}</strong>
+						<span>{recorderFailureGuidance(recorderFailure)}</span>
+						<span class="recorder-failure-message">{recorderFailure.message}</span>
+					</div>
+					<div class="recorder-failure-actions">
+						<button type="button" class="ghost" onclick={() => void copyRecorderFailureDetails()}>{locale === 'ru' ? 'Скопировать детали' : 'Copy details'}</button>
+						<button type="button" class="ghost" onclick={dismissRecorderFailure}>{locale === 'ru' ? 'Закрыть' : 'Dismiss'}</button>
+					</div>
+					<details class="technical-details">
+						<summary>{locale === 'ru' ? 'Технические детали' : 'Technical details'}</summary>
+						<pre class="recorder-failure-detail">{recorderFailure.detail}</pre>
+					</details>
+				</section>
 			{/if}
 			{#if autoCopyNotice}
 				<div class="alert-strip ok" role="status"><span>{autoCopyNotice}</span><button type="button" class="ghost" aria-label={locale === 'ru' ? 'Закрыть уведомление' : 'Dismiss notice'} onclick={() => autoCopyNotice = ''}><Icon name="close" size={16}/></button></div>
@@ -2831,6 +2895,22 @@
 	}
 	.alert-strip.warn { background: color-mix(in srgb, var(--warn) 14%, var(--surface)); }
 	.alert-strip.ok { background: color-mix(in srgb, var(--ok) 14%, var(--surface)); }
+	.recorder-failure {
+		display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 14px;
+		padding: 10px 16px; border-bottom: 1px solid color-mix(in srgb, var(--danger) 40%, var(--border));
+		background: color-mix(in srgb, var(--danger) 10%, var(--surface)); font-size: 12.5px;
+	}
+	.recorder-failure-copy { display: grid; gap: 2px; min-width: 0; }
+	.recorder-failure-copy strong { color: var(--danger); font-size: 13px; }
+	.recorder-failure-message { color: var(--muted); overflow-wrap: anywhere; }
+	.recorder-failure-actions { display: flex; align-items: start; gap: 6px; }
+	.recorder-failure .technical-details { grid-column: 1 / -1; }
+	.recorder-failure-detail {
+		margin: 4px 0 0; padding: 8px 10px; max-height: 180px; overflow: auto;
+		border: 1px solid var(--border); border-radius: 6px; background: var(--bg);
+		font: 11px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+		user-select: text;
+	}
 
 	.document-head {
 		padding: 12px 20px 10px;

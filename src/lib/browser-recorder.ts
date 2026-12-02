@@ -76,9 +76,20 @@ export class BrowserCaptureSource implements CaptureSource {
 		const requestedMime = browserRecordingMime((candidate) => MediaRecorder.isTypeSupported(candidate));
 		const recorder = new MediaRecorder(stream, { mimeType: requestedMime });
 		const mime = recorder.mimeType || requestedMime;
-		recorder.onerror = () => { this.report(new Error('Browser recorder failed')); void this.stop().catch(() => {}); };
+		recorder.onerror = (event: Event) => {
+			const cause = (event as { error?: { name?: string; message?: string } }).error;
+			this.report(new Error('Browser recorder failed', {
+				cause: cause ? new Error(`${cause.name ?? 'MediaRecorderError'}: ${cause.message ?? 'no details'}`) : undefined,
+			}));
+			void this.stop().catch(() => {});
+		};
 		for (const track of stream.getAudioTracks()) track.addEventListener('ended', () => {
-			if (recorder.state !== 'inactive') { this.report(new Error(`Audio track ${trackId} ended unexpectedly`)); void this.stop().catch(() => {}); }
+			if (recorder.state !== 'inactive') {
+				this.report(new Error(`Audio track ${trackId} ended unexpectedly`, {
+					cause: new Error(`readyState=${track.readyState}, muted=${track.muted}`),
+				}));
+				void this.stop().catch(() => {});
+			}
 		}, { once: true });
 		this.sequence.set(trackId, 0);
 		this.started.set(trackId, this.origin);
@@ -86,7 +97,7 @@ export class BrowserCaptureSource implements CaptureSource {
 		recorder.ondataavailable = (event) => {
 			if (!event.data.size) return;
 			if (this.pending.size >= 256 || this.pendingBytes + event.data.size > 16 * 1024 * 1024) {
-				this.report(new Error('Browser audio conversion backlog exceeded; capture stopped'));
+				this.report(new Error(`Browser audio conversion backlog exceeded (${this.pending.size} chunks, ${this.pendingBytes} bytes); capture stopped`));
 				for (const active of this.recorders.values()) if (active.state !== 'inactive') active.stop();
 				this.streams.forEach((source) => source.getTracks().forEach((track) => track.stop()));
 				return;
