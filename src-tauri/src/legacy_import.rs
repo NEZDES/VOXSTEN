@@ -247,6 +247,11 @@ fn table_columns(connection: &Connection, schema: &str, table: &str) -> Result<V
 }
 
 /// Copies every column the two schemas share, ignoring rows that already exist.
+///
+/// `INSERT OR IGNORE` drops rows that violate a constraint (CHECK, NOT NULL or
+/// a unique index) without an error. A legacy library can legitimately hold
+/// such rows, so the insert count is compared with the source count and the
+/// whole import is aborted on a mismatch instead of reporting a partial copy.
 fn copy_table(connection: &Connection, table: &str) -> Result<usize, String> {
     let current = table_columns(connection, "main", table)?;
     let legacy = table_columns(connection, "legacy", table)?;
@@ -254,12 +259,23 @@ fn copy_table(connection: &Connection, table: &str) -> Result<usize, String> {
     if columns.is_empty() {
         return Ok(0);
     }
+    let quoted = quote_ident(table);
+    let expected: i64 = connection
+        .query_row(&format!("SELECT COUNT(*) FROM legacy.{quoted}"), [], |row| row.get(0))
+        .map_err(|error| format!("Не удалось прочитать {table}: {error}"))?;
     let list = columns.iter().map(|column| quote_ident(column)).collect::<Vec<_>>().join(", ");
     let sql = format!(
-        "INSERT OR IGNORE INTO main.{table} ({list}) SELECT {list} FROM legacy.{table}",
-        table = quote_ident(table)
+        "INSERT OR IGNORE INTO main.{quoted} ({list}) SELECT {list} FROM legacy.{quoted}"
     );
-    connection.execute(&sql, []).map_err(|error| format!("Не удалось скопировать {table}: {error}"))
+    let inserted = connection
+        .execute(&sql, [])
+        .map_err(|error| format!("Не удалось скопировать {table}: {error}"))?;
+    if inserted as i64 != expected {
+        return Err(format!(
+            "Не удалось перенести все записи таблицы {table}: {inserted} из {expected}. Импорт отменён, старая библиотека не изменена."
+        ));
+    }
+    Ok(inserted)
 }
 
 struct AudioTarget {
@@ -631,5 +647,75 @@ mod tests {
             assert!(root.is_absolute());
             assert!(root.ends_with(LEGACY_IDENTIFIER));
         }
+    }
+
+    /// The missing-`kind` hypothesis cannot reach `INSERT OR IGNORE`:
+    /// `legacy_audio_targets` selects `kind` first and fails the whole import.
+    /// A row that *is* readable but violates a current constraint is the real
+    /// reachable silent-loss path, so a partial copy must abort without a
+    /// success marker or a committed row.
+    #[test]
+    fn import_aborts_when_a_readable_legacy_row_violates_the_target_schema() {
+        let fx = fixture("rejected-row");
+        let legacy_db = fx.legacy.join(DATABASE_FILE);
+        {
+            let connection = Connection::open(&legacy_db).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE transcriptions (
+                        id TEXT PRIMARY KEY,
+                        kind TEXT NOT NULL,
+                        source_filename TEXT NOT NULL,
+                        source_path TEXT NOT NULL,
+                        source_size_bytes INTEGER NOT NULL,
+                        source_modified_ms INTEGER NOT NULL,
+                        created_ms INTEGER NOT NULL,
+                        started_ms INTEGER,
+                        completed_ms INTEGER,
+                        status TEXT NOT NULL,
+                        duration_seconds REAL,
+                        model_version TEXT NOT NULL,
+                        error TEXT,
+                        audio_path TEXT,
+                        completed_chunks INTEGER NOT NULL DEFAULT 0,
+                        total_chunks INTEGER,
+                        queue_visible INTEGER NOT NULL DEFAULT 1
+                    );",
+                )
+                .unwrap();
+            let insert = "INSERT INTO transcriptions (
+                    id, kind, source_filename, source_path, source_size_bytes,
+                    source_modified_ms, created_ms, status, model_version,
+                    completed_chunks, queue_visible
+                ) VALUES (?1, 'file', ?2, ?3, 10, 1, 1000, ?4, 'gigaam-v3', 0, 1)";
+            connection
+                .execute(insert, params!["legacy-ok", "ok.ogg", "/legacy/ok.ogg", "completed"])
+                .unwrap();
+            // A status value the current CHECK constraint rejects. The upstream
+            // schema has no CHECK, so this row is readable and selectable.
+            connection
+                .execute(insert, params!["legacy-done", "done.ogg", "/legacy/done.ogg", "done"])
+                .unwrap();
+        }
+        let before = std::fs::read(&legacy_db).unwrap();
+
+        let error = import(&fx.legacy, &fx.current)
+            .expect_err("a partial import must not be reported as success");
+
+        assert!(error.contains("Импорт отменён"), "{error}");
+        assert!(
+            !fx.current.join(IMPORT_MARKER).exists(),
+            "no success marker may be written for a partial import"
+        );
+        assert_eq!(
+            count_recordings(&fx.current),
+            0,
+            "the aborted transaction must roll back every copied row"
+        );
+        assert_eq!(
+            std::fs::read(&legacy_db).unwrap(),
+            before,
+            "the legacy library must stay byte-identical"
+        );
     }
 }

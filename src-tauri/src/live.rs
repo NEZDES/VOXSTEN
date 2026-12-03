@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     fs,
     io::{BufWriter, Read, Write},
     path::{Path, PathBuf},
@@ -13,8 +14,8 @@ use flac_codec::{
 };
 use serde::{Deserialize, Serialize};
 use std::sync::{
-    Arc,
     atomic::{AtomicBool, Ordering},
+    Arc, Mutex, OnceLock,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -108,6 +109,74 @@ pub(crate) fn read_track_manifest(directory: &std::path::Path) -> std::io::Resul
         })
         .map_or(legacy, |entry| entry.path());
     fs::read_to_string(path)
+}
+
+/// Name of the crash-safe capture description written next to the raw tracks.
+pub(crate) const CAPTURE_METADATA_FILE: &str = "capture.json";
+
+/// Durable description of a live capture.
+///
+/// Written before the first audio packet and refreshed when a track's start
+/// offset becomes known, so crash recovery can keep the original timeline
+/// instead of guessing zero. Every field is optional on read: an older or
+/// partially written file simply yields less information, never a wrong one.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct CaptureMetadata {
+    pub started_ms: i64,
+    #[serde(default)]
+    pub source: Option<LiveSource>,
+    #[serde(default)]
+    pub archive_format: Option<ArchiveFormat>,
+    #[serde(default)]
+    pub microphone_offset_seconds: Option<f64>,
+    #[serde(default)]
+    pub system_offset_seconds: Option<f64>,
+}
+
+pub(crate) fn read_capture_metadata(directory: &Path) -> Option<CaptureMetadata> {
+    let text = fs::read_to_string(directory.join(CAPTURE_METADATA_FILE)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Session folders this process is still writing to. Recovery must never read
+/// a raw track that is being appended concurrently.
+fn active_capture_directories() -> &'static Mutex<HashSet<PathBuf>> {
+    static DIRECTORIES: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    DIRECTORIES.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn register_active_capture(directory: &Path) {
+    let mut directories = active_capture_directories()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    directories.insert(directory.to_path_buf());
+    if let Ok(canonical) = directory.canonicalize() {
+        directories.insert(canonical);
+    }
+}
+
+fn unregister_active_capture(directory: &Path) {
+    let mut directories = active_capture_directories()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    directories.remove(directory);
+    if let Ok(canonical) = directory.canonicalize() {
+        directories.remove(&canonical);
+    }
+}
+
+/// True while this process still owns a capture writing into `directory`.
+///
+/// Callers that recover raw audio must additionally guarantee that no other
+/// process is recording into the same session folder.
+pub(crate) fn is_capture_active(directory: &Path) -> bool {
+    let directories = active_capture_directories()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    directories.contains(directory)
+        || directory
+            .canonicalize()
+            .is_ok_and(|canonical| directories.contains(&canonical))
 }
 
 /// Name a mix after the earliest archived track so repeated sessions in one
@@ -290,6 +359,50 @@ impl LiveCapture {
         self.error = Some(error.to_string());
     }
 
+    fn capture_metadata(&self) -> CaptureMetadata {
+        CaptureMetadata {
+            started_ms: self.started_ms,
+            source: Some(self.source),
+            archive_format: Some(self.archive_format),
+            microphone_offset_seconds: self.mic_start_offset,
+            system_offset_seconds: self.sys_start_offset,
+        }
+    }
+
+    /// Stages, fsyncs and renames `capture.json`, so recovery never sees a
+    /// torn description. A failure costs recovery its offsets, never audio.
+    fn persist_capture_metadata(&self) -> Result<()> {
+        let staged = self.directory.join("capture.json.partial");
+        let path = self.directory.join(CAPTURE_METADATA_FILE);
+        let result = (|| -> Result<()> {
+            fs::write(
+                &staged,
+                serde_json::to_vec_pretty(&self.capture_metadata())?,
+            )?;
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&staged)?
+                .sync_all()?;
+            fs::rename(&staged, &path)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&staged);
+        }
+        result
+    }
+
+    fn persist_capture_metadata_best_effort(&self) {
+        if !self.keep_audio || self.directory.as_os_str().is_empty() {
+            return;
+        }
+        if let Err(error) = self.persist_capture_metadata() {
+            if let Some(path) = self.log_path.as_ref() {
+                debug_log(path, &format!("capture metadata not persisted: {error}"));
+            }
+        }
+    }
+
     pub fn finish(&mut self) -> Result<Vec<PathBuf>> {
         if self.finalization_cancel.load(Ordering::Acquire) {
             anyhow::bail!("Live finalization cancelled; raw audio retained");
@@ -410,6 +523,11 @@ impl LiveCapture {
         fs::create_dir_all(&self.directory)?;
         self.microphone_path = self.directory.join("microphone.f32");
         self.system_path = self.directory.join("system.f32");
+        // Recovery must never read a track this process is still appending to.
+        register_active_capture(&self.directory);
+        // Persist the session description before the first packet so a crash
+        // leaves enough metadata to recover the tracks.
+        self.persist_capture_metadata_best_effort();
         Ok(())
     }
 
@@ -485,10 +603,20 @@ impl LiveCapture {
             };
             if timestamp_100ns >= origin {
                 let offset = (timestamp_100ns - origin) as f64 / 10_000_000.0;
+                let first_offset = if microphone {
+                    self.mic_start_offset.is_none()
+                } else {
+                    self.sys_start_offset.is_none()
+                };
                 if microphone {
                     self.mic_start_offset.get_or_insert(offset);
                 } else {
                     self.sys_start_offset.get_or_insert(offset);
+                }
+                if first_offset {
+                    // Keep the durable description in step with the first
+                    // known offset; recovery reuses it instead of guessing 0.
+                    self.persist_capture_metadata_best_effort();
                 }
                 let start = (offset * 48_000.0) as usize;
                 let end = if microphone {
@@ -530,6 +658,16 @@ impl LiveCapture {
             track.drain(..remove);
             *base += remove;
         }
+    }
+}
+
+impl Drop for LiveCapture {
+    fn drop(&mut self) {
+        // Flush the raw tracks first, then release the guard: recovery may read
+        // the files as soon as the directory is no longer registered.
+        drop(self.microphone_file.take());
+        drop(self.system_file.take());
+        unregister_active_capture(&self.directory);
     }
 }
 
@@ -2084,5 +2222,112 @@ mod tests {
         assert_eq!(&capture.microphone[10..], &[2.0; 10]);
         assert_eq!(capture.mic_gap_ms, 249);
         assert_eq!(capture.gap_resyncs, 0);
+    }
+
+    #[test]
+    fn capture_metadata_is_written_before_audio_and_tracks_offsets() {
+        let directory = std::env::temp_dir().join(format!(
+            "gigaam-capture-metadata-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let mut capture = LiveCapture::new(
+            "metadata".into(),
+            1_700_000_000_000,
+            LiveSource::SystemAndMicrophone,
+            None,
+            true,
+            ArchiveFormat::Wav,
+            1.0,
+            directory.clone(),
+            None,
+        );
+        capture.initialize_paths().unwrap();
+
+        let before = read_capture_metadata(&directory).expect("metadata written at start");
+        assert_eq!(before.started_ms, 1_700_000_000_000);
+        assert_eq!(before.microphone_offset_seconds, None);
+        assert_eq!(before.system_offset_seconds, None);
+
+        capture.append_timed(true, 10_000_000, vec![0.1; 48]);
+        capture.append_timed(false, 15_000_000, vec![0.1; 48]);
+        let after = read_capture_metadata(&directory).unwrap();
+        assert_eq!(after.microphone_offset_seconds, Some(0.0));
+        assert_eq!(after.system_offset_seconds, Some(0.5));
+
+        drop(capture);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn latched_archive_error_stays_fail_closed_while_prefix_is_recoverable() {
+        let directory = std::env::temp_dir().join(format!(
+            "gigaam-h3-recovery-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let mut capture = LiveCapture::new(
+            "h3".into(),
+            1_700_000_000_000,
+            LiveSource::Microphone,
+            None,
+            true,
+            ArchiveFormat::Wav,
+            1.0,
+            directory.clone(),
+            None,
+        );
+        capture.initialize_paths().unwrap();
+        capture.append_timed(true, 10_000_000, vec![0.5; 4_800]);
+        drop(capture.microphone_file.take());
+        capture.archive_error = Some("injected archive write failure".into());
+
+        let error = capture.finish().unwrap_err().to_string();
+        assert!(error.contains("integrity compromised"), "{error}");
+        assert_eq!(
+            capture.archive_error.as_deref(),
+            Some("injected archive write failure"),
+            "the integrity latch is never cleared"
+        );
+        assert!(capture.microphone_path.exists(), "raw prefix retained");
+        assert!(
+            !fs::read_dir(&directory).unwrap().flatten().any(|entry| {
+                entry
+                    .path()
+                    .extension()
+                    .is_some_and(|extension| extension == "wav")
+            }),
+            "a failed finalization publishes no archive"
+        );
+
+        drop(capture);
+        let report = crate::audio_export::recover_raw_track_archives(&directory).unwrap();
+        assert_eq!(report.recovered.len(), 1);
+        let mut reader = hound::WavReader::open(&report.recovered[0]).unwrap();
+        assert_eq!(reader.samples::<i16>().count(), 4_800);
+        assert_eq!(
+            fs::metadata(directory.join("microphone.f32"))
+                .unwrap()
+                .len(),
+            4_800 * 4
+        );
+        // The offset the capture persisted survives into the recovered manifest.
+        let manifest: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(directory.join("tracks-recovered.json")).unwrap(),
+        )
+        .unwrap();
+        let entry = &manifest.as_array().unwrap()[0];
+        assert_eq!(entry["offset_seconds"].as_f64(), Some(0.0));
+        assert_eq!(entry["file"].as_str(), Some("microphone-recovered.wav"));
+
+        fs::remove_dir_all(directory).unwrap();
     }
 }

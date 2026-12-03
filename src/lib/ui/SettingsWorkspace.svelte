@@ -2,6 +2,7 @@
 	import type { Snippet } from 'svelte';
 	import Dropdown from '#lib/Dropdown.svelte';
 	import Icon from './Icon.svelte';
+	import ErrorNotice from './ErrorNotice.svelte';
 	import { modelDescription, modelTitle } from './catalog-copy.js';
 	import type { IconName } from './icons.ts';
 	import { s, tr, type SettingsLocale } from './settings-i18n.ts';
@@ -324,7 +325,7 @@
 							{/each}
 							{#if p.asrDownloadPending && p.model.downloading}<div class="variant-row" role="status"><progress aria-label={T('Загрузка модели', 'Downloading model')} value={p.model.downloaded_bytes} max={p.model.total_bytes}></progress><button type="button" class="btn ghost" onclick={p.cancelModelDownload}>{T('Отмена', 'Cancel')}</button></div>{/if}
 						</div>
-						{#if p.asrCatalogError}<p class="warn-inline" role="alert">{p.asrCatalogError}</p>{/if}
+						{#if p.asrCatalogError}<div class="warn-inline" role="alert"><ErrorNotice error={p.asrCatalogError} {locale}/></div>{/if}
 					{:else}<p class="hint">{T('В веб-режиме распознавание выполняется на сервере.', 'In web mode recognition runs on the server.')}</p>{/if}
 				</section>
 			{/if}
@@ -405,9 +406,9 @@
 						</div>
 						<div class="runtime-feedback">
 							{#if p.cudaProgress}<div class="runtime-progress" role="status"><span>{p.cudaProgress.stage}</span>{#if p.cudaProgress.total > 0}<progress aria-label={T('Прогресс CUDA', 'CUDA progress')} max={p.cudaProgress.total} value={p.cudaProgress.downloaded}></progress><small>{Math.min(100, Math.round(100 * p.cudaProgress.downloaded / p.cudaProgress.total))}% · {Math.round(p.cudaProgress.downloaded / 1_000_000)} / {Math.round(p.cudaProgress.total / 1_000_000)} MB</small>{:else if p.cudaInstalling}<progress aria-label={T('Этап CUDA', 'CUDA stage')}></progress>{/if}</div>{/if}
-							{#if p.cudaError}<p class="warn-inline" role="alert">{localizeBackend(p.cudaError)}</p>{:else if gpuStatus?.cuda_error && !gpuStatus.cuda_available_now}<p class="warn-inline" role="alert">{localizeBackend(gpuStatus.cuda_error)}</p>{/if}
+							{#if p.cudaError}<div class="warn-inline" role="alert"><ErrorNotice error={p.cudaError} {locale} message={T('CUDA не прошла проверку. Доступен CPU.', 'CUDA verification failed. CPU is available.')}/></div>{:else if gpuStatus?.cuda_error && !gpuStatus.cuda_available_now}<div class="warn-inline" role="alert"><ErrorNotice error={gpuStatus.cuda_error} {locale} message={T('CUDA недоступна. Доступен CPU.', 'CUDA is unavailable. CPU is available.')}/></div>{/if}
 							{#if p.sidecarProgress}<div class="runtime-progress" role="status"><span>{p.sidecarProgress}</span>{#if p.sidecarInstalling}<progress aria-label={T('Этап sidecar', 'Sidecar stage')}></progress>{/if}</div>{/if}
-							{#if p.sidecarError}<p class="warn-inline" role="alert">{localizeBackend(p.sidecarError)}</p>{:else if p.sidecarStatus?.error}<p class="warn-inline" role="alert">{localizeBackend(p.sidecarStatus.error)}</p>{/if}
+							{#if p.sidecarError}<div class="warn-inline" role="alert"><ErrorNotice error={p.sidecarError} {locale} message={T('Сервис распознавания не готов. Повторите запуск.', 'Recognition service is not ready. Retry startup.')}/></div>{:else if p.sidecarStatus?.error}<div class="warn-inline" role="alert"><ErrorNotice error={p.sidecarStatus.error} {locale} message={T('Сервис распознавания не готов. Повторите запуск.', 'Recognition service is not ready. Retry startup.')}/></div>{/if}
 						</div>
 						<label class="check-row"><input type="checkbox" checked={p.deviceConfig.simulate_gpu_unavailable} onchange={(e) => p.updateDeviceConfig({ ...p.deviceConfig, simulate_gpu_unavailable: e.currentTarget.checked })} /> <span>{T('Тестовый режим: эмулировать отказ GPU', 'Test mode: simulate GPU unavailable')}</span></label>
 					</section>

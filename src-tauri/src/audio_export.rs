@@ -5,6 +5,11 @@
 //! `mixed_session_audio` derives on demand), mixes them to mono 48 kHz in a
 //! scratch folder and encodes the requested container. The destination is
 //! written atomically, so a failed encode never leaves a truncated file behind.
+//!
+//! The one exception is crash recovery: a session killed (or failed) before
+//! finalization only has `microphone.f32` / `system.f32`. [`recover_raw_track_archives`]
+//! turns the durable samples into a lossless WAV next to them and never touches
+//! the raw originals.
 
 use std::path::{Path, PathBuf};
 
@@ -20,24 +25,217 @@ struct TrackOffset {
     offset_seconds: f64,
 }
 
+/// Raw capture files written for the whole session, by track prefix.
+const RAW_TRACKS: [(&str, &str); 2] = [("microphone", "microphone.f32"), ("system", "system.f32")];
+
+/// Extensions the app treats as an archived, playable track.
+fn is_playable_archive(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|extension| extension.to_str()),
+        Some("flac" | "wav" | "mp3" | "ogg")
+    )
+}
+
+/// Playable archives in `directory`, sorted; a previous mixed render is never
+/// treated as a source track.
+fn scan_playable_tracks(directory: &Path) -> Result<Vec<PathBuf>> {
+    let mut tracks: Vec<PathBuf> = std::fs::read_dir(directory)
+        .with_context(|| format!("cannot read session folder {}", directory.display()))?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && is_playable_archive(path) && !live::is_mixed_archive(path))
+        .collect();
+    tracks.sort();
+    Ok(tracks)
+}
+
+fn has_raw_track(directory: &Path) -> bool {
+    RAW_TRACKS
+        .into_iter()
+        .any(|(_, name)| directory.join(name).is_file())
+}
+
+/// `microphone` or `system` for a track archive, `None` for anything else.
+fn track_prefix(path: &Path) -> Option<&'static str> {
+    let stem = path.file_stem()?.to_str()?;
+    ["microphone", "system"].into_iter().find(|prefix| {
+        stem.strip_prefix(*prefix)
+            .is_some_and(|rest| rest.starts_with('-'))
+    })
+}
+
+fn has_track_manifest(directory: &Path) -> bool {
+    std::fs::read_dir(directory)
+        .map(|entries| {
+            entries.flatten().any(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(live::is_track_manifest)
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// What one recovery pass did. Failures are per track: one unreadable track
+/// never hides the other one, and every failure leaves its raw file intact.
+#[derive(Debug, Default)]
+pub struct RawRecoveryReport {
+    /// Archives published by this call (empty when nothing was missing).
+    pub recovered: Vec<PathBuf>,
+    /// Raw tracks that already had a playable archive and were left alone.
+    pub already_archived: Vec<PathBuf>,
+    /// Raw tracks whose trailing bytes did not form a whole f32 sample. The
+    /// published archive contains every complete sample; the tail is reported
+    /// here, never silently padded.
+    pub truncated: Vec<(PathBuf, u64)>,
+    /// Per-track failures. The raw file is retained untouched.
+    pub failures: Vec<String>,
+}
+
+/// Archives every raw capture track in `directory` that has no playable
+/// archive yet.
+///
+/// The published file is `<track>-recovered.wav` (16-bit mono 48 kHz, the same
+/// lossless PCM the normal archive path writes). It is encoded by streaming the
+/// raw file in bounded chunks, staged as `<track>-recovered.wav.partial`, then
+/// renamed, so a failure never leaves a truncated archive under the final name.
+/// The raw `.f32` originals are never modified or deleted.
+///
+/// Idempotent: a track that already has an archive (including one published by
+/// an earlier call) is skipped, so repeated calls publish nothing new.
+///
+/// Offsets come from `capture.json` when a capture persisted it; without that
+/// durable metadata both tracks honestly mix from zero.
+///
+/// **Caller guard:** this must only run for a session that is no longer being
+/// captured. The in-process guard rejects a directory owned by a live
+/// [`crate::live::LiveCapture`], but callers must also ensure no *other*
+/// process is recording into the same session folder.
+pub fn recover_raw_track_archives(directory: &Path) -> Result<RawRecoveryReport> {
+    if live::is_capture_active(directory) {
+        bail!("refusing to recover audio from a session that is still capturing");
+    }
+    let metadata = live::read_capture_metadata(directory);
+    let mut report = RawRecoveryReport::default();
+    for (prefix, raw_name) in RAW_TRACKS {
+        let raw = directory.join(raw_name);
+        if !raw.is_file() {
+            continue;
+        }
+        if archived_track(directory, prefix)?.is_some() {
+            report.already_archived.push(raw);
+            continue;
+        }
+        let bytes = std::fs::metadata(&raw)
+            .with_context(|| format!("cannot inspect raw track {}", raw.display()))?
+            .len();
+        if bytes / 4 == 0 {
+            report
+                .failures
+                .push(format!("{}: no complete audio samples", raw.display()));
+            continue;
+        }
+        let trailing = bytes % 4;
+        let output = directory.join(format!("{prefix}-recovered.wav"));
+        match live::encode_raw_48k(&raw, &output, ArchiveFormat::Wav) {
+            Ok(()) => {
+                if trailing > 0 {
+                    report.truncated.push((raw, trailing));
+                }
+                report.recovered.push(output);
+            }
+            Err(error) => report
+                .failures
+                .push(format!("{}: {error:#}", raw.display())),
+        }
+    }
+
+    let playable = scan_playable_tracks(directory)?;
+    if playable.is_empty() {
+        let detail = if report.failures.is_empty() {
+            "no raw track audio found".to_string()
+        } else {
+            report.failures.join("; ")
+        };
+        bail!("no archived audio and raw recovery produced none: {detail}");
+    }
+    if !report.recovered.is_empty() || (!report.already_archived.is_empty() && metadata.is_some()) {
+        publish_recovered_manifest(directory, &playable, metadata.as_ref())?;
+    }
+    Ok(report)
+}
+
+fn archived_track(directory: &Path, prefix: &str) -> Result<Option<PathBuf>> {
+    Ok(scan_playable_tracks(directory)?
+        .into_iter()
+        .find(|path| track_prefix(path) == Some(prefix)))
+}
+
+/// Writes the manifest the crash prevented, using the offsets the capture
+/// persisted. An existing manifest is never replaced.
+fn publish_recovered_manifest(
+    directory: &Path,
+    tracks: &[PathBuf],
+    metadata: Option<&live::CaptureMetadata>,
+) -> Result<()> {
+    if has_track_manifest(directory) {
+        return Ok(());
+    }
+    let entries: Vec<serde_json::Value> = tracks
+        .iter()
+        .map(|path| {
+            let offset = match track_prefix(path) {
+                Some("microphone") => metadata.and_then(|meta| meta.microphone_offset_seconds),
+                Some(_) => metadata.and_then(|meta| meta.system_offset_seconds),
+                None => None,
+            }
+            .filter(|offset| offset.is_finite())
+            .unwrap_or(0.0)
+            .max(0.0);
+            serde_json::json!({
+                "file": path.file_name().and_then(|name| name.to_str()).unwrap_or_default(),
+                "offset_seconds": offset,
+            })
+        })
+        .collect();
+    let staged = directory.join("tracks-recovered.json.partial");
+    let manifest = directory.join("tracks-recovered.json");
+    let result = (|| -> Result<()> {
+        std::fs::write(&staged, serde_json::to_string_pretty(&entries)?)?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&staged)?
+            .sync_all()?;
+        std::fs::rename(&staged, &manifest)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&staged);
+    }
+    result
+}
+
 /// Archived per-track audio plus the `tracks.json` start offset of each one.
 ///
 /// Mixed renders are excluded so a session is always rebuilt from its sources,
 /// never from a previous mix. Shared by `mixed_session_audio` (playback) and
 /// the export command so both see the same tracks in the same order.
+///
+/// When a session was killed or its finalization failed, only raw `.f32`
+/// tracks exist; this call recovers them once into playable WAVs (see
+/// [`recover_raw_track_archives`]) and then returns those.
 pub fn archived_track_sources(directory: &Path) -> Result<Vec<(PathBuf, f64)>> {
-    let mut inputs: Vec<PathBuf> = std::fs::read_dir(directory)
-        .with_context(|| format!("cannot read session folder {}", directory.display()))?
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            matches!(
-                path.extension().and_then(|ext| ext.to_str()),
-                Some("flac" | "wav" | "mp3" | "ogg")
-            ) && !live::is_mixed_archive(path)
-        })
-        .collect();
-    inputs.sort();
+    let mut inputs = scan_playable_tracks(directory)?;
+    if has_raw_track(directory) {
+        match recover_raw_track_archives(directory) {
+            Ok(_) => inputs = scan_playable_tracks(directory)?,
+            Err(error) if inputs.is_empty() => return Err(error),
+            // A track that could not be recovered must not hide archives that
+            // are already playable.
+            Err(_) => {}
+        }
+    }
     if inputs.is_empty() {
         bail!("no archived audio");
     }
@@ -457,6 +655,226 @@ mod tests {
 
         let empty = archived_track_sources(&fixture.root.join("scratch")).unwrap_err();
         assert!(empty.to_string().contains("no archived audio"), "{empty}");
+    }
+
+    fn write_raw(path: &Path, samples: &[f32]) {
+        let mut bytes = Vec::with_capacity(samples.len() * 4);
+        for sample in samples {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        fs::write(path, bytes).unwrap();
+    }
+
+    fn session_dir(fixture: &Fixture) -> PathBuf {
+        fixture.root.join("archive")
+    }
+
+    fn wav_sample_count(path: &Path) -> usize {
+        hound::WavReader::open(path)
+            .unwrap()
+            .samples::<i16>()
+            .count()
+    }
+
+    #[test]
+    fn recovers_raw_tracks_to_wav_with_offsets_and_keeps_raw() {
+        let fixture = Fixture::new("recover");
+        let session = session_dir(&fixture);
+        let mic: Vec<f32> = (0..4_800)
+            .map(|index| if index % 2 == 0 { 0.5 } else { -0.25 })
+            .collect();
+        let system = vec![0.125f32; 2_400];
+        write_raw(&session.join("microphone.f32"), &mic);
+        write_raw(&session.join("system.f32"), &system);
+        fs::write(
+            session.join("capture.json"),
+            r#"{"started_ms":1700000000000,"source":"system_and_microphone","archive_format":"wav","microphone_offset_seconds":0.0,"system_offset_seconds":1.5}"#,
+        )
+        .unwrap();
+        let raw_microphone = fs::read(session.join("microphone.f32")).unwrap();
+        let raw_system = fs::read(session.join("system.f32")).unwrap();
+
+        let report = recover_raw_track_archives(&session).unwrap();
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+        assert_eq!(report.recovered.len(), 2);
+
+        let microphone = session.join("microphone-recovered.wav");
+        let mut reader = hound::WavReader::open(&microphone).unwrap();
+        assert_eq!(reader.spec().channels, 1);
+        assert_eq!(reader.spec().sample_rate, 48_000);
+        assert_eq!(reader.spec().bits_per_sample, 16);
+        let decoded: Vec<i16> = reader.samples::<i16>().map(Result::unwrap).collect();
+        assert_eq!(decoded.len(), mic.len());
+        assert_eq!(decoded[0], (0.5f32 * i16::MAX as f32) as i16);
+        assert_eq!(decoded[1], (-0.25f32 * i16::MAX as f32) as i16);
+
+        // The raw material is the recovery source of truth and is never
+        // rewritten or deleted.
+        assert_eq!(
+            fs::read(session.join("microphone.f32")).unwrap(),
+            raw_microphone
+        );
+        assert_eq!(fs::read(session.join("system.f32")).unwrap(), raw_system);
+
+        let tracks = archived_track_sources(&session).unwrap();
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(
+            tracks[0].0.file_name().unwrap().to_str().unwrap(),
+            "microphone-recovered.wav"
+        );
+        assert_eq!(tracks[0].1, 0.0);
+        assert_eq!(tracks[1].1, 1.5);
+    }
+
+    #[test]
+    fn repeated_recovery_publishes_nothing_new() {
+        let fixture = Fixture::new("recover-again");
+        let session = session_dir(&fixture);
+        write_raw(&session.join("microphone.f32"), &[0.25f32; 480]);
+
+        let first = recover_raw_track_archives(&session).unwrap();
+        assert_eq!(first.recovered.len(), 1);
+        let published = fs::read(&first.recovered[0]).unwrap();
+
+        let second = recover_raw_track_archives(&session).unwrap();
+        assert!(second.recovered.is_empty());
+        assert_eq!(second.already_archived.len(), 1);
+        assert_eq!(fs::read(&first.recovered[0]).unwrap(), published);
+
+        let wavs = fs::read_dir(&session)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "wav"))
+            .count();
+        assert_eq!(wavs, 1, "a second call must not duplicate the archive");
+        assert!(session.join("microphone.f32").exists());
+
+        // No durable offset metadata exists, so the offset is honestly zero.
+        let tracks = archived_track_sources(&session).unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].1, 0.0);
+    }
+
+    #[test]
+    fn trailing_partial_sample_bytes_are_ignored_but_raw_is_retained() {
+        let fixture = Fixture::new("recover-partial");
+        let session = session_dir(&fixture);
+        let mut bytes = Vec::new();
+        for sample in [0.25f32; 100] {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        bytes.extend_from_slice(&[0xAA, 0xBB]);
+        fs::write(session.join("microphone.f32"), &bytes).unwrap();
+
+        let report = recover_raw_track_archives(&session).unwrap();
+        assert_eq!(report.truncated.len(), 1);
+        assert_eq!(report.truncated[0].1, 2);
+        assert_eq!(
+            wav_sample_count(&session.join("microphone-recovered.wav")),
+            100
+        );
+        assert_eq!(
+            fs::metadata(session.join("microphone.f32")).unwrap().len(),
+            402
+        );
+    }
+
+    #[test]
+    fn empty_raw_track_never_publishes_an_empty_archive() {
+        let fixture = Fixture::new("recover-empty");
+        let session = session_dir(&fixture);
+        fs::write(session.join("microphone.f32"), [0xAA, 0xBB]).unwrap();
+
+        let error = recover_raw_track_archives(&session).unwrap_err();
+        assert!(error.to_string().contains("no archived audio"), "{error}");
+        assert!(!session.join("microphone-recovered.wav").exists());
+        assert!(session.join("microphone.f32").exists());
+    }
+
+    #[test]
+    fn failed_track_publish_rolls_back_staging_and_keeps_the_other_track() {
+        let fixture = Fixture::new("recover-failure");
+        let session = session_dir(&fixture);
+        write_raw(&session.join("microphone.f32"), &[0.5f32; 480]);
+        write_raw(&session.join("system.f32"), &[0.5f32; 240]);
+        // Renaming the staged WAV onto a directory fails on every platform.
+        fs::create_dir(session.join("microphone-recovered.wav")).unwrap();
+
+        let report = recover_raw_track_archives(&session).unwrap();
+        assert_eq!(report.recovered.len(), 1);
+        assert_eq!(
+            report.recovered[0].file_name().unwrap().to_str().unwrap(),
+            "system-recovered.wav"
+        );
+        assert_eq!(report.failures.len(), 1);
+        assert!(report.failures[0].contains("microphone"));
+        assert!(session.join("microphone.f32").exists());
+        assert!(!session.join("microphone-recovered.wav.partial").exists());
+
+        // The failure is reported, not hidden; the playable track is still
+        // offered to playback.
+        let tracks = archived_track_sources(&session).unwrap();
+        assert_eq!(tracks.len(), 1);
+    }
+
+    #[test]
+    fn already_archived_tracks_are_never_re_encoded() {
+        let fixture = Fixture::new("recover-archived");
+        let session = session_dir(&fixture);
+        let existing = session.join("microphone-20240101-000000.wav");
+        pipeline::write_mono_48k_wav(&[0.5f32; 480], &existing).unwrap();
+        let before = fs::read(&existing).unwrap();
+        write_raw(&session.join("microphone.f32"), &[0.25f32; 480]);
+        fs::write(
+            session.join("capture.json"),
+            r#"{"started_ms":1700000000000,"microphone_offset_seconds":0.0}"#,
+        )
+        .unwrap();
+
+        let report = recover_raw_track_archives(&session).unwrap();
+        assert!(report.recovered.is_empty());
+        assert_eq!(report.already_archived.len(), 1);
+        assert_eq!(fs::read(&existing).unwrap(), before);
+        assert!(!session.join("microphone-recovered.wav").exists());
+
+        // Durable metadata still fills the missing manifest so playback keeps
+        // the original offset.
+        let tracks = archived_track_sources(&session).unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].0, existing);
+        assert_eq!(tracks[0].1, 0.0);
+        assert!(session.join("tracks-recovered.json").exists());
+    }
+
+    #[test]
+    fn refuses_to_convert_a_session_that_is_still_capturing() {
+        let fixture = Fixture::new("recover-active");
+        let session = session_dir(&fixture);
+        let mut capture = crate::live::LiveCapture::new(
+            "active".into(),
+            1_700_000_000_000,
+            crate::live::LiveSource::Microphone,
+            None,
+            true,
+            crate::live::ArchiveFormat::Wav,
+            1.0,
+            session.clone(),
+            None,
+        );
+        capture.initialize_paths().unwrap();
+        capture.append_timed(true, 10_000_000, vec![0.5; 4_800]);
+
+        let error = recover_raw_track_archives(&session).unwrap_err();
+        assert!(error.to_string().contains("still capturing"), "{error}");
+        assert!(!session.join("microphone-recovered.wav").exists());
+
+        drop(capture); // flushes the raw track and releases the in-process guard
+        let report = recover_raw_track_archives(&session).unwrap();
+        assert_eq!(report.recovered.len(), 1);
+        assert_eq!(
+            wav_sample_count(&session.join("microphone-recovered.wav")),
+            4_800
+        );
     }
 
     #[test]

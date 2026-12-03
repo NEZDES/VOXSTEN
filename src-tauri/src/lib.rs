@@ -494,7 +494,7 @@ async fn google_drive_prepare_folder() -> Result<String,String> {
 async fn google_drive_upload(id: String, app: tauri::AppHandle, state: tauri::State<'_, Arc<Mutex<Store>>>) -> Result<(),String> {
     // Prepare the same timeline-aligned mix used by Desktop playback.
     if lock_store(&state)?.get(&id).map_err(|e|e.to_string())?.is_some_and(|record|matches!(record.kind,TranscriptionKind::Live)) {
-        mixed_session_audio(id.clone(),app.clone())?;
+        mixed_session_audio_blocking(id.clone(),app.clone())?;
     }
     queue_drive_snapshot(id,None,app,state).await
 }
@@ -758,28 +758,33 @@ fn get_device_config(runtime: tauri::State<'_, WorkstationRuntime>) -> gpu_runti
 }
 
 #[tauri::command]
-fn set_device_config(
+async fn set_device_config(
     config: gpu_runtime::DeviceConfig,
     app: tauri::AppHandle,
-    state: tauri::State<'_, Arc<Mutex<Store>>>,
-    runtime: tauri::State<'_, WorkstationRuntime>,
-    live: tauri::State<'_, LiveState>,
 ) -> Result<gpu_runtime::DeviceConfig, String> {
-    let _guard = live.reconfiguration_guard()?;
-    let json = serde_json::to_string(&config).map_err(|e| e.to_string())?;
-    lock_store(&state)?
-        .set_setting("asr_device_config_v1", &json)
-        .map_err(|e| e.to_string())?;
-    *runtime.device_config.lock().unwrap() = config.clone();
-    gpu_runtime::invalidate_probe_cache();
-    unload_asr_resources(&app);
-    Ok(config)
+    tauri::async_runtime::spawn_blocking(move || {
+        let live = app.state::<LiveState>();
+        let _guard = live.reconfiguration_guard()?;
+        let state = app.state::<Arc<Mutex<Store>>>();
+        let runtime = app.state::<WorkstationRuntime>();
+        let json = serde_json::to_string(&config).map_err(|e| e.to_string())?;
+        lock_store(&state)?
+            .set_setting("asr_device_config_v1", &json)
+            .map_err(|e| e.to_string())?;
+        *runtime.device_config.lock().unwrap() = config.clone();
+        gpu_runtime::invalidate_probe_cache();
+        unload_asr_resources(&app);
+        Ok(config)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-fn unload_asr_model(app: tauri::AppHandle) -> Result<(), String> {
-    unload_asr_resources(&app);
-    Ok(())
+async fn unload_asr_model(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || unload_asr_resources(&app))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -1601,7 +1606,7 @@ async fn compare_asr_models(id: String, variants: Vec<String>, reference_text: O
         };
         if item.status != TranscriptionStatus::Completed { return Err("Comparison requires a completed recording".into()); }
         let path = if item.kind == TranscriptionKind::Live {
-            mixed_session_audio(id.clone(), app.clone())?
+            mixed_session_audio_blocking(id.clone(), app.clone())?
         } else {
             item.source_path
         };
@@ -1924,7 +1929,7 @@ impl FileProcessor for NativeQueueProcessor {
                 })
                 .unwrap_or(1.0);
             set_total(1)?;
-            let res = sidecar_asr::transcribe_with_sidecar(
+            let res = sidecar_asr::transcribe_with_sidecar_cancellable(
                 &job.id,
                 &self.runtime.app_data_dir,
                 Some(&self.directory),
@@ -1933,6 +1938,7 @@ impl FileProcessor for NativeQueueProcessor {
                 audio_path,
                 dur_hint,
                 &device_config,
+                is_cancelled,
             )
             .map_err(|e| e.to_string())?;
             for mut seg in res.segments {
@@ -2263,7 +2269,7 @@ fn retry_transcription(
         .map_err(|error| error.to_string())?
         .is_some_and(|record| record.kind == TranscriptionKind::Live);
     if live {
-        let mixed = mixed_session_audio(id.clone(), app)?;
+        let mixed = mixed_session_audio_blocking(id.clone(), app)?;
         lock_store(&state)?
             .set_audio_path(&id, Some(&mixed))
             .map_err(|error| error.to_string())?;
@@ -2290,7 +2296,8 @@ fn delete_history(
     if id.is_empty() || id.contains(['/', '\\']) || id.contains("..") {
         return Err("invalid transcription ID".into());
     }
-    let record = lock_store(&state)?
+    let mut store = lock_store(&state)?;
+    let record = store
         .get(&id)
         .map_err(|error| error.to_string())?
         .ok_or("transcription not found")?;
@@ -2302,15 +2309,20 @@ fn delete_history(
     ) {
         return Err("active transcription cannot be deleted".into());
     }
+    // Never unlink audio before the conditional DB delete succeeds.
+    store.delete_history(&id).map_err(|error| error.to_string())?;
+    drop(store);
     if let Ok(data_dir) = app.path().app_data_dir() {
         let directory = data_dir.join("live").join(&id);
         if directory.exists() {
-            std::fs::remove_dir_all(directory).map_err(|error| error.to_string())?;
+            if let Err(error) = std::fs::remove_dir_all(directory) {
+                if let Some(path) = debug_log_path(&app) {
+                    debug_log(&path, &format!("archive cleanup after deleting {id}: {error}"));
+                }
+            }
         }
     }
-    lock_store(&state)?
-        .delete_history(&id)
-        .map_err(|error| error.to_string())
+    Ok(())
 }
 
 #[tauri::command]
@@ -2346,33 +2358,59 @@ fn save_export(
 }
 
 #[tauri::command]
-fn session_audio_files(
+async fn session_audio_files(
     id: String,
     state: tauri::State<'_, Arc<Mutex<Store>>>,
+    app: tauri::AppHandle,
+) -> Result<Vec<String>, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || session_audio_files_blocking(id, store, app))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn session_audio_files_blocking(
+    id: String,
+    store: Arc<Mutex<Store>>,
     app: tauri::AppHandle,
 ) -> Result<Vec<String>, String> {
     if id.is_empty() || id.contains(['/', '\\']) || id.contains("..") {
         return Err("invalid transcription ID".into());
     }
-    let record = lock_store(&state)?
+    let record = store
+        .lock()
+        .map_err(|_| "database lock is poisoned".to_string())?
         .get(&id)
         .map_err(|error| error.to_string())?
         .ok_or("transcription not found")?;
     let mut files = Vec::new();
-    if let Ok(data_dir) = app.path().app_data_dir() {
-        let directory = data_dir.join("live").join(&id);
-        if let Ok(entries) = std::fs::read_dir(&directory) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if matches!(
-                    path.extension().and_then(|ext| ext.to_str()),
-                    Some("flac" | "wav" | "mp3" | "ogg")
-                ) && path.file_stem().and_then(|stem| stem.to_str()) != Some("mixed")
-                {
-                    files.push(path.to_string_lossy().into_owned());
-                }
+    if let Ok(directory) = session_archive_dir(&id, &app) {
+        // The shared source reader lazily recovers raw .f32 tracks. That must
+        // never race an active capture or finalization for this session.
+        if ensure_archive_inactive(&id, &app).is_ok() {
+            if let Ok(tracks) = audio_export::archived_track_sources(&directory) {
+                files = tracks
+                    .into_iter()
+                    .map(|(path, _)| path.to_string_lossy().into_owned())
+                    .collect();
             }
-            files.sort();
+        }
+        if files.is_empty() {
+            // Active session or no archived audio yet: list what exists, but
+            // never expose a mixed render as a source track.
+            if let Ok(entries) = std::fs::read_dir(&directory) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if matches!(
+                        path.extension().and_then(|ext| ext.to_str()),
+                        Some("flac" | "wav" | "mp3" | "ogg")
+                    ) && !live::is_mixed_archive(&path)
+                    {
+                        files.push(path.to_string_lossy().into_owned());
+                    }
+                }
+                files.sort();
+            }
         }
     }
     if files.is_empty() {
@@ -2437,6 +2475,19 @@ fn rename_transcription(
         .map_err(|error| error.to_string())
 }
 
+fn ensure_archive_inactive(id: &str, app: &tauri::AppHandle) -> Result<(), String> {
+    let live = app.state::<LiveState>();
+    if live.finalizing.load(Ordering::Acquire) {
+        return Err("recording is finalizing".into());
+    }
+    let capture = live.capture.lock().map_err(|_| "live capture lock is poisoned")?;
+    if let Some(capture) = capture.as_ref() {
+        let capture = capture.lock().map_err(|_| "live capture lock is poisoned")?;
+        if capture.id == id { return Err("recording is still active".into()); }
+    }
+    Ok(())
+}
+
 fn session_archive_dir(id: &str, app: &tauri::AppHandle) -> Result<PathBuf, String> {
     if id.is_empty() || id.contains(['/', '\\']) || id.contains("..") {
         return Err("invalid transcription ID".into());
@@ -2450,7 +2501,14 @@ fn session_archive_dir(id: &str, app: &tauri::AppHandle) -> Result<PathBuf, Stri
 }
 
 #[tauri::command]
-fn mixed_session_audio(id: String, app: tauri::AppHandle) -> Result<String, String> {
+async fn mixed_session_audio(id: String, app: tauri::AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || mixed_session_audio_blocking(id, app))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn mixed_session_audio_blocking(id: String, app: tauri::AppHandle) -> Result<String, String> {
+    ensure_archive_inactive(&id, &app)?;
     let directory = session_archive_dir(&id, &app)?;
     let tracks = audio_export::archived_track_sources(&directory).map_err(|error| error.to_string())?;
     if tracks.len() == 1 {
@@ -2534,6 +2592,7 @@ fn export_session_audio_blocking(
     path: String,
     app: tauri::AppHandle,
 ) -> Result<AudioExportInfo, String> {
+    ensure_archive_inactive(&id, &app)?;
     let directory = session_archive_dir(&id, &app)?;
     let format = audio_export::AudioExportFormat::parse(&format)
         .ok_or("unsupported audio export format (wav, mp3, ogg/opus, flac)")?;

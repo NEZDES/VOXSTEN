@@ -41,7 +41,7 @@ type Item = {
 	source_filename: string;
 	source_path: string;
 	created_ms: number;
-	status: 'completed';
+	status: string;
 	completed_chunks: number;
 };
 
@@ -74,6 +74,105 @@ function mockBackend(options: { installed?: boolean; items?: Item[] } = {}) {
 }
 
 describe('GigaAM page', () => {
+	it('shows the compiled release version in the workstation rail', () => {
+		mockBackend();
+		render(Page);
+		expect(document.querySelector('.app-rail .rail-version')).toHaveTextContent(__APP_VERSION__);
+	});
+	it('starts and health-checks the sidecar automatically when selecting its model', async () => {
+		mockBackend();
+		const backend = invoke.getMockImplementation()!;
+		invoke.mockImplementation(async (command: string, ...args: unknown[]) => {
+			if (command === 'list_asr_models') return { selected: 'v3_e2e_ctc.int8', variants: [
+				{ id: 'v3_e2e_ctc.int8', precision: 'int8', backend: 'native', installed: true, total_bytes: 1 },
+				{ id: 'v3_e2e_rnnt', precision: 'fp32', backend: 'onnx-asr-sidecar', installed: true, total_bytes: 1 }
+			] };
+			if (command === 'install_asr_sidecar') return { installed: true, running: true, providers: ['CPUExecutionProvider'], sidecar_dir: 'sidecar', python_path: 'python', error: null };
+			return backend(command, ...args);
+		});
+		render(Page);
+		await openSettingsTab('Модели распознавания');
+		const modelCard = (await screen.findByText('ID · v3_e2e_rnnt · FP32')).closest<HTMLElement>('.variant-row')!;
+		await fireEvent.click(within(modelCard).getByRole('button', { name: /^Выбрать/ }));
+		await waitFor(() => expect(invoke).toHaveBeenCalledWith('install_asr_sidecar'));
+		expect(invoke).toHaveBeenCalledWith('select_asr_model', { variant: 'v3_e2e_rnnt' });
+	});
+	it('shows one persistent capture console on Home without duplicated source cards', async () => {
+		mockBackend();
+		render(Page);
+		const homeCapture = await screen.findByRole('region', { name: 'Запись и импорт' });
+		expect(within(homeCapture).getByRole('region', { name: 'Пульт записи' })).toBeInTheDocument();
+		expect(screen.getAllByText('Тип источника')).toHaveLength(1);
+		expect(screen.getAllByText('Формат записи')).toHaveLength(1);
+		expect(within(homeCapture).queryByRole('button', { name: /^Системный звук/ })).not.toBeInTheDocument();
+	});
+	it('keeps raw recording errors inside collapsed diagnostics', async () => {
+		mockBackend();
+		const backend = invoke.getMockImplementation()!;
+		const dump = 'CUDAExecutionProvider failure\nC:\\private\\runtime\\cudnn64_9.dll\nStack backtrace: 0xDEADBEEF';
+		invoke.mockImplementation(async (command: string, ...args: unknown[]) => {
+			if (command === 'start_live') throw new Error(dump);
+			return backend(command, ...args);
+		});
+		render(Page);
+		await waitFor(() => expect(screen.queryByText('Требуется модель распознавания')).not.toBeInTheDocument());
+		await fireEvent.click(await screen.findByRole('button', { name: 'Записать' }));
+		await fireEvent.click(within(screen.getByRole('region', { name: 'Пульт записи' })).getByRole('button', { name: '●Запись' }));
+		await screen.findByText('Запись не началась.');
+		const details = screen.getByText(/0xDEADBEEF/).closest('details');
+		expect(details).not.toBeNull();
+		expect(details).not.toHaveAttribute('open');
+		expect(screen.queryByText(dump, { selector: '.recorder-failure-message' })).not.toBeInTheDocument();
+	});
+	it('bulk deletes with one confirmation without leaving the filtered library', async () => {
+		const items = [historyItem, { ...historyItem, id: 'tx-2', source_filename: 'meeting-two.wav' }, { ...historyItem, id: 'tx-3', source_filename: 'keep.wav' }];
+		mockBackend({ items });
+		const backend = invoke.getMockImplementation()!;
+		invoke.mockImplementation(async (command: string, args: { id?: string; query?: string } = {}) => {
+			if (command === 'search_history') return items.filter(item => item.source_filename.includes(args.query ?? ''));
+			if (command === 'delete_history') { const index = items.findIndex(item => item.id === args.id); if (index >= 0) items.splice(index, 1); return; }
+			return backend(command, args);
+		});
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'История' }));
+		const search = await screen.findByRole('textbox', { name: 'Поиск в истории' });
+		await fireEvent.input(search, { target: { value: 'meeting' } });
+		const main = document.querySelector('main')!;
+		main.scrollTop = 180;
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Выбрать запись: meeting.wav' }));
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Выбрать запись: meeting-two.wav' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Удалить выбранные (2)' }));
+		const dialog = screen.getByRole('dialog', { name: 'Удалить' });
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Удалить' }));
+		await waitFor(() => expect(invoke.mock.calls.filter(([command]) => command === 'delete_history')).toHaveLength(2));
+		await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Удалить' })).not.toBeInTheDocument());
+		expect(search).toHaveValue('meeting');
+		expect(main.scrollTop).toBe(180);
+		expect(screen.getByRole('region', { name: 'История записей' })).toBeInTheDocument();
+		expect(items.map(item => item.id)).toEqual(['tx-3']);
+	});
+	it('keeps failed bulk-deletion entries selected for retry and never deletes active rows', async () => {
+		const items = [{ ...historyItem, status: 'failed' }, { ...historyItem, id: 'tx-2', source_filename: 'failed-two.wav' }, { ...historyItem, id: 'active', source_filename: 'active.wav', status: 'transcribing' }];
+		mockBackend({ items });
+		const backend = invoke.getMockImplementation()!;
+		invoke.mockImplementation(async (command: string, args: { id?: string } = {}) => {
+			if (command === 'delete_history') {
+				if (args.id === 'tx-2') throw new Error('Deletion failed');
+				items.splice(items.findIndex(item => item.id === args.id), 1); return;
+			}
+			return backend(command, args);
+		});
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'История' }));
+		await fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать все доступные записи' }));
+		expect(screen.getByRole('checkbox', { name: 'Выбрать запись: active.wav' })).toBeDisabled();
+		await fireEvent.click(screen.getByRole('button', { name: 'Удалить выбранные (2)' }));
+		await fireEvent.click(within(screen.getByRole('dialog', { name: 'Удалить' })).getByRole('button', { name: 'Удалить' }));
+		await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Удалить' })).not.toBeInTheDocument());
+		expect(screen.getByRole('checkbox', { name: 'Выбрать запись: failed-two.wav' })).toBeChecked();
+		expect(invoke).not.toHaveBeenCalledWith('delete_history', { id: 'active' });
+		expect(items.map(item => item.id)).toEqual(['tx-2', 'active']);
+	});
 	it("downloads an optional ASR variant without implicitly selecting it", async () => {
 		mockBackend();
 		const backend = invoke.getMockImplementation()!;
@@ -783,8 +882,7 @@ describe('GigaAM page', () => {
 		await screen.findByRole('region', { name: 'Пульт записи' });
 		expect(invoke).not.toHaveBeenCalledWith('start_live', expect.anything());
 		await waitFor(() => expect(screen.queryByText('Требуется модель распознавания')).not.toBeInTheDocument());
-		await fireEvent.click(screen.getByLabelText('Тип источника'));
-		await fireEvent.click(within(screen.getByRole('region', { name: 'Пульт записи' })).getByRole('button', { name: 'Микрофон', hidden: true }));
+		await fireEvent.change(screen.getByRole('combobox', { name: 'Тип источника' }), { target: { value: 'microphone' } });
 		shortcut();
 		await waitFor(() => expect(invoke).toHaveBeenCalledWith('start_live', expect.objectContaining({ source: 'microphone' })));
 		await waitFor(() => expect(screen.getByRole('button', { name: /■\s*Стоп/ })).toBeEnabled());
@@ -804,8 +902,8 @@ describe('GigaAM page', () => {
 		});
 		render(Page);
 		await fireEvent.click(await screen.findByRole('button', { name: /^Записать$/ }));
-		await fireEvent.click(screen.getByLabelText('Тип источника'));
-		await fireEvent.click(await screen.findByRole('button', { name: 'Приложение + микрофон', hidden: true }));
+		await screen.findByRole('option', { name: 'Приложение + микрофон' });
+		await fireEvent.change(screen.getByRole('combobox', { name: 'Тип источника' }), { target: { value: 'application_and_microphone' } });
 		const select = await screen.findByRole('combobox', { name: 'Приложение' });
 		await screen.findByRole('option', { name: /AyuGram.exe.*421/ });
 		await waitFor(() => expect(screen.queryByText('Требуется модель распознавания')).not.toBeInTheDocument());
@@ -824,7 +922,7 @@ describe('GigaAM page', () => {
 		render(Page);
 		await waitFor(() => expect(invoke).toHaveBeenCalledWith('model_status'));
 		await fireEvent.click(await screen.findByRole('button', { name: /^Записать$/ }));
-		await fireEvent.click(screen.getByLabelText('Формат записи')); await fireEvent.click(screen.getByRole('button', { name: 'Ogg/Opus · 48 kbit/s', hidden: true }));
+		await fireEvent.change(screen.getByRole('combobox', { name: 'Формат записи' }), { target: { value: 'ogg' } });
 		await fireEvent.click(screen.getByRole('button', { name: /●\s*Запись/ }));
 		await waitFor(() => expect(invoke).toHaveBeenCalledWith('start_live', expect.objectContaining({ archiveFormat: 'ogg' })));
 	});
@@ -835,7 +933,7 @@ describe('GigaAM page', () => {
 		try {
 			render(Page);
 			await fireEvent.click(await screen.findByRole('button', { name: /^Записать$/ }));
-			expect(screen.getByLabelText('Формат записи').textContent).toContain('FLAC');
+			expect(screen.getByRole('combobox', { name: 'Формат записи' })).toHaveValue('flac');
 		} finally { localStorage.removeItem('gigaam.archive-format'); }
 	});
 
@@ -990,7 +1088,7 @@ describe('GigaAM page', () => {
 			return backend(command, ...args);
 		});
 		render(Page);
-		await waitFor(() => expect(screen.getByText(/DirectML/)).toBeInTheDocument());
+		await waitFor(() => expect(screen.getAllByText(/DirectML/).length).toBeGreaterThan(0));
 		const gpuBtn = screen.getByTitle(/NVIDIA GeForce RTX 2060/);
 		expect(gpuBtn).toBeInTheDocument();
 		await fireEvent.click(gpuBtn);
@@ -1084,9 +1182,9 @@ describe('GigaAM page', () => {
 		expect(screen.getByText('Sound into substance.')).toBeInTheDocument();
 		expect(screen.queryByText(/VØXTRACE/)).toBeNull();
 		const capture = screen.getByRole('region', { name: 'Запись и импорт' });
-		expect(within(capture).getByRole('button', { name: /^Микрофон/ })).toBeInTheDocument();
-		expect(within(capture).getByRole('button', { name: /^Системный звук/ })).toBeInTheDocument();
-		expect(within(capture).getByRole('button', { name: /^Приложение/ })).toBeInTheDocument();
+		expect(within(capture).getByRole('combobox', { name: 'Тип источника' })).toBeInTheDocument();
+		expect(within(capture).getByRole('option', { name: 'Микрофон' })).toBeInTheDocument();
+		expect(within(capture).getByRole('option', { name: 'Система' })).toBeInTheDocument();
 	});
 
 	it('signs the product VØXSTEN by NZDS/SOFTWARE in About and keeps the upstream credit', async () => {
@@ -1169,7 +1267,8 @@ describe('GigaAM page', () => {
 			return backend(command, ...args);
 		});
 		render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: /^Приложение/ }));
+		await screen.findByRole('option', { name: /^Приложение$/ });
+		await fireEvent.change(screen.getByRole('combobox', { name: 'Тип источника' }), { target: { value: 'application' } });
 		expect(await screen.findByRole('region', { name: 'Пульт записи' })).toBeInTheDocument();
 		expect(screen.getByText(/Системный звук не подменяет приложение/)).toBeInTheDocument();
 	});

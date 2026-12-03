@@ -39,6 +39,7 @@
 	import AppRail from '#lib/ui/AppRail.svelte';
 	import HomeWorkspace from '#lib/ui/HomeWorkspace.svelte';
 	import HistoryWorkspace from '#lib/ui/HistoryWorkspace.svelte';
+	import ErrorNotice from '#lib/ui/ErrorNotice.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
 	import { profileLabel } from '#lib/ui/catalog-copy.js';
 	import AudioPlayer from '#lib/ui/AudioPlayer.svelte';
@@ -284,6 +285,7 @@
 	let asrAction = $state('');
 	let asrDownloadPending = $state(false);
 	let asrDownloadVariant = $state('');
+
 
 	type DeviceMode = 'auto' | 'gpu_only' | 'cpu_only';
 	type PreferredGpuProvider = 'auto' | 'cuda' | 'direct_ml';
@@ -630,9 +632,14 @@
 			if (variant.installed) {
 				await invoke('select_asr_model', { variant: variant.id });
 				await refreshAsrCatalog();
+				if (variant.backend === 'onnx-asr-sidecar') {
+					await installSidecarRuntime();
+					if (sidecarError) asrCatalogError = sidecarError;
+				}
 			} else {
 				await invoke('download_model', { variant: variant.id });
 				asrDownloadVariant = variant.id;
+
 				asrDownloadPending = true;
 			}
 		} catch (cause) { asrCatalogError = String(cause); }
@@ -1088,6 +1095,9 @@
 	let mixedSrc = $state('');
 	let mixing = $state(false);
 	let confirmDelete = $state(false);
+	let librarySelection = $state<string[]>([]);
+	let deleteIds = $state<string[]>([]);
+	let deleting = $state(false);
 	let confirmClear = $state(false);
 	let notification = $state('');
 	let notificationTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1415,11 +1425,45 @@
 
 	async function requestDelete() {
 		if (!selected || busy) return;
-		if (['queued', 'preparing', 'transcribing'].includes(selected.status)) {
+		requestDeleteIds([selected.id]);
+	}
+	function requestDeleteIds(ids: string[]) {
+		if (deleting) return;
+		const requested = items.filter(item => ids.includes(item.id));
+		if (!requested.length) return;
+		if (requested.some(item => ['queued', 'preparing', 'transcribing'].includes(item.status))) {
 			error = locale === 'ru' ? 'Активную запись удалить нельзя.' : 'An active recording cannot be deleted.';
 			return;
 		}
+		deleteIds = requested.map(item => item.id);
 		confirmDelete = true;
+	}
+	async function deleteConfirmed() {
+		if (deleting) return;
+		deleting = true;
+		const scroll = [...document.querySelectorAll<HTMLElement>('main, .sessions-pane .list')].map(element => ({ element, top: element.scrollTop }));
+		const deleted: string[] = [];
+		try {
+			for (const id of deleteIds) {
+				if (browserMode) {
+					if (recording && webSession?.sessionId === id) throw new Error('Cannot delete active recording');
+					await deleteBrowserRecording(id);
+				} else await invoke('delete_history', { id });
+				deleted.push(id);
+			}
+		} catch (cause) { error = String(cause); }
+		finally {
+			librarySelection = librarySelection.filter(id => !deleted.includes(id));
+			if (deleted.includes(selectedId)) {
+				selectedId = ''; segments = []; audioFiles = []; browserTracks = []; mixedSrc = ''; summaryText = ''; summaryFor = '';
+				if (browserAudioUrl) { URL.revokeObjectURL(browserAudioUrl); browserAudioUrl = ''; }
+				if (audio) { audio.pause(); audio.removeAttribute('src'); audio.load(); }
+			}
+			await refresh();
+			confirmDelete = false; deleteIds = []; deleting = false;
+			await tick();
+			for (const { element, top } of scroll) if (element.isConnected) element.scrollTop = top;
+		}
 	}
 
 	function onKeydown(event: KeyboardEvent) {
@@ -1937,10 +1981,12 @@
 				void invoke<typeof model>('model_status').then((next) => {
 					model = next;
 					if (asrDownloadPending && !next.downloading) {
+
 						asrDownloadPending = false;
 						asrDownloadVariant = '';
 						asrCatalogError = next.error ?? '';
 						if (summarySettingsOpen) void refreshAsrCatalog();
+
 					}
 				}).catch(() => {}).finally(() => { modelStatusInFlight = false; });
 			}
@@ -2108,7 +2154,7 @@
 		</div>
 	</header>
 
-	{#if recordPanelOpen && !driveBrowserOpen}
+	{#snippet captureConsole()}
 		<section id="workstation-capture" class="capture-drawer" aria-label={locale === 'ru' ? 'Пульт записи' : 'Capture controls'} bind:this={recordPanel}>
 			<div class="capture-heading">
 				<div>
@@ -2119,7 +2165,7 @@
 					{#if !browserMode && gpuStatus}
 						<span class="chip-badge">{providerBadgeLabel(gpuStatus)}</span>
 					{/if}
-					<button class="ghost close-capture" bind:this={recordPanelCloseButton} aria-label={locale === 'ru' ? 'Закрыть пульт' : 'Close capture controls'} onclick={closeRecordPanel}><Icon name="close" size={17}/></button>
+					{#if primaryView !== 'home'}<button class="ghost close-capture" bind:this={recordPanelCloseButton} aria-label={locale === 'ru' ? 'Закрыть пульт' : 'Close capture controls'} onclick={closeRecordPanel}><Icon name="close" size={17}/></button>{/if}
 				</div>
 			</div>
 
@@ -2133,7 +2179,7 @@
 			<div class="capture-grid">
 				<div class="capture-col">
 					<label>{locale === 'ru' ? 'Тип источника' : 'Audio source'}
-						<Dropdown variant="select" label={locale === 'ru' ? 'Тип источника' : 'Audio source'} value={liveSource} disabled={recording} items={[{value:'system_and_microphone',label:locale === 'ru' ? 'Система + микрофон' : 'System + microphone'},{value:'system',label:locale === 'ru' ? 'Система' : 'System'},{value:'microphone',label:locale === 'ru' ? 'Микрофон' : 'Microphone'}, ...(appCaptureSupported ? [{value:'application',label:locale === 'ru' ? 'Приложение' : 'Application'},{value:'application_and_microphone',label:locale === 'ru' ? 'Приложение + микрофон' : 'Application + microphone'}] : [])]} onchange={chooseSource} />
+						<select aria-label={locale === 'ru' ? 'Тип источника' : 'Audio source'} value={liveSource} disabled={recording || finalizing} onchange={(event) => chooseSource(event.currentTarget.value)}><option value="system_and_microphone">{locale === 'ru' ? 'Система + микрофон' : 'System + microphone'}</option><option value="system">{locale === 'ru' ? 'Система' : 'System'}</option><option value="microphone">{locale === 'ru' ? 'Микрофон' : 'Microphone'}</option>{#if appCaptureSupported}<option value="application">{locale === 'ru' ? 'Приложение' : 'Application'}</option><option value="application_and_microphone">{locale === 'ru' ? 'Приложение + микрофон' : 'Application + microphone'}</option>{/if}</select>
 					</label>
 
 					{#if appSource}
@@ -2168,7 +2214,7 @@
 				<div class="capture-col">
 					{#if showMicrophone}
 						<label>{locale === 'ru' ? 'Микрофон' : 'Microphone'}
-							<Dropdown variant="select" label={locale === 'ru' ? 'Микрофон' : 'Microphone'} value={microphone} disabled={recording} items={microphones.length ? microphones.map((device) => ({value:device,label:device})) : [{value:'',label:locale === 'ru' ? 'Микрофон по умолчанию' : 'Default microphone'}]} onchange={(value) => microphone = value} />
+							<select aria-label={locale === 'ru' ? 'Микрофон' : 'Microphone'} bind:value={microphone} disabled={recording || finalizing}>{#if !microphones.length}<option value="">{locale === 'ru' ? 'Микрофон по умолчанию' : 'Default microphone'}</option>{/if}{#each microphones as device}<option value={device}>{device}</option>{/each}</select>
 						</label>
 					{/if}
 					<div class="capture-advanced-box">
@@ -2182,7 +2228,7 @@
 							<span class="hint">{locale === 'ru' ? 'Браузер записывает Opus в Ogg или WebM, в зависимости от поддержки.' : 'Browser capture uses Opus in Ogg or WebM, depending on browser support.'}</span>
 						{:else}
 							<label>{locale === 'ru' ? 'Формат записи' : 'Recording format'}
-								<Dropdown variant="select" label={locale === 'ru' ? 'Формат записи' : 'Recording format'} value={archiveFormat} disabled={recording || busy || finalizing} items={[{value:'flac',label:'FLAC'},{value:'wav',label:'WAV'},{value:'mp3',label:'MP3'},{value:'ogg',label:'Ogg/Opus · 48 kbit/s'}]} onchange={chooseRecordingFormat} />
+								<select aria-label={locale === 'ru' ? 'Формат записи' : 'Recording format'} value={archiveFormat} disabled={recording || busy || finalizing} onchange={(event) => chooseRecordingFormat(event.currentTarget.value)}><option value="flac">FLAC</option><option value="wav">WAV</option><option value="mp3">MP3</option><option value="ogg">Ogg/Opus · 48 kbit/s</option></select>
 							</label>
 							<span class="hint">{locale === 'ru' ? 'Для компактного архива рекомендуем Ogg/Opus.' : 'Recommended: Ogg/Opus for compact archives.'}</span>
 						{/if}
@@ -2211,6 +2257,7 @@
 						<span>{recording ? (paused ? (locale === 'ru' ? 'На паузе' : 'Paused') : (!modelReady ? (locale === 'ru' ? 'Подготовка ASR…' : 'Preparing recognition…') : (locale === 'ru' ? 'Идёт захват' : 'Recording'))) : (finalizing ? (locale === 'ru' ? 'Финализация архива…' : 'Finalizing archive…') : (locale === 'ru' ? 'Готово к захвату' : 'Ready to record'))}</span>
 					</div>
 					<div class="transport">
+						<button class="ghost" onclick={() => void pickFiles()}><Icon name="upload" size={16}/>{locale === 'ru' ? 'Открыть файл' : 'Import audio'}</button>
 						<button class="record-action" disabled={recording || busy || finalizing || (appSource && (!captureApp || appsLoading))} onclick={() => void startRecording()}><span class="transport-large">●</span>{locale === 'ru' ? 'Запись' : 'Record'}</button>
 						<button class="ghost pause-action" class:pressed={paused} aria-pressed={paused} disabled={!recording || busy} onclick={() => void togglePause()}><span class="pause-bars transport-pause" class:pause-blink={paused} aria-hidden="true"><i></i><i></i></span>{t.pause}</button>
 						<button class="ghost" disabled={!recording || busy} onclick={() => void stopRecording()}><span class="transport-large">■</span>{locale === 'ru' ? 'Стоп' : 'Stop'}</button>
@@ -2218,7 +2265,7 @@
 				</div>
 			</div>
 		</section>
-	{/if}
+	{/snippet}
 
 	{#if !driveBrowserOpen}
 		<aside class="sessions-pane">
@@ -2267,6 +2314,7 @@
 		{/if}
 
 		<main ondragover={(event) => { if (browserMode) event.preventDefault(); }} ondrop={(event) => void dropBrowserFiles(event)}>
+			{#if recordPanelOpen && primaryView !== 'home'}{@render captureConsole()}{/if}
 			{#if recording}<div class="live-strip"><strong>REC</strong><span>{new Date(Math.max(0, paused ? pausedElapsed : uiNow - liveStarted)).toISOString().slice(11,19)}</span>{#if paused}<span class="pause-blink">{locale === 'ru' ? 'Пауза' : 'Paused'}</span>{/if}{#if !modelReady}<span>{locale === 'ru' ? 'Загрузка модели…' : 'Loading model…'}</span>{:else}<span>MIC <i style={`--level:${Math.min(1,micLevel*4)}`}></i></span><span>SYS <i style={`--level:${Math.min(1,systemLevel*4)}`}></i></span>{/if}</div>{/if}
 			{#if gpuStatus?.fallback_reason && !browserMode}
 				<div class="alert-strip warn" role="status">
@@ -2282,7 +2330,7 @@
 					<div class="recorder-failure-copy">
 						<strong id="recorder-failure-title">{locale === 'ru' ? 'Ошибка записи' : 'Recording error'}</strong>
 						<span>{recorderFailureGuidance(recorderFailure)}</span>
-						<span class="recorder-failure-message">{recorderFailure.message}</span>
+
 					</div>
 					<div class="recorder-failure-actions">
 						<button type="button" class="ghost" onclick={() => void copyRecorderFailureDetails()}>{locale === 'ru' ? 'Скопировать детали' : 'Copy details'}</button>
@@ -2299,7 +2347,7 @@
 			{/if}
 
 			{#if primaryView === 'home'}
-				<HomeWorkspace {locale} source={homeSource} {recording} disabled={recording || finalizing || busy || (!browserMode && !model.installed) || (homeSource === 'application' && !appCaptureSupported)} appSupported={appCaptureSupported} modelInstalled={model.installed} external={browserMode || externalStt.enabled} recent={items} onsource={(source) => { homeSource = source; if (source !== 'file') { liveSource = source; sourceChosen = true; if (source === 'application') openRecordPanel(); } }} onrecord={() => void startHomeCapture()} onimport={() => void pickFiles()} onoptions={openRecordPanel} onselect={(id) => void selectItem(id)} onhistory={() => navigatePrimary('history')} onmodels={() => openSettings('recognition')} />
+				<HomeWorkspace {locale} controls={captureConsole} source={homeSource} {recording} disabled={recording || finalizing || busy || (!browserMode && !model.installed) || (homeSource === 'application' && !appCaptureSupported)} appSupported={appCaptureSupported} modelInstalled={model.installed} external={browserMode || externalStt.enabled} recent={items} onsource={(source) => { homeSource = source; if (source !== 'file') { liveSource = source; sourceChosen = true; } }} onrecord={() => void startHomeCapture()} onimport={() => void pickFiles()} onoptions={openRecordPanel} onselect={(id) => void selectItem(id)} onhistory={() => navigatePrimary('history')} onmodels={() => openSettings('recognition')} />
 			{:else if primaryView === 'compare'}
 				<section class="compare-view" aria-label={locale === 'ru' ? 'Сравнение моделей' : 'Model comparison'}>
 					<header class="view-head">
@@ -2492,11 +2540,11 @@
 					</div>
 				</footer>
 			{:else}
-				<HistoryWorkspace {locale} {items} bind:query onselect={(id) => void selectItem(id)} onimport={() => void pickFiles()} onrecord={() => navigatePrimary('home')} onfolders={() => treeBrowse = !treeBrowse} />
+				<HistoryWorkspace {locale} {items} bind:query selection={librarySelection} {deleting} ontoggle={(ids) => librarySelection = ids} ondelete={requestDeleteIds} onselect={(id) => void selectItem(id)} onimport={() => void pickFiles()} onrecord={() => navigatePrimary('home')} onfolders={() => treeBrowse = !treeBrowse} />
 			{/if}
 			{#if captureHealth}<div class="toast" role="status">{captureHealth}</div>{/if}
-			{#if error}<div class="toast" role="alert"><span>{error}</span><button title={locale === 'ru' ? 'Закрыть' : 'Dismiss'} aria-label={locale === 'ru' ? 'Закрыть ошибку' : 'Dismiss error'} onclick={() => error = ''}>×</button></div>{/if}
-			{#if confirmDelete}{#if selected}<div class="modal-wrap"><button class="modal-backdrop" aria-label={t.cancel} onclick={() => confirmDelete = false}></button><div class="modal" role="dialog" aria-modal="true" tabindex={-1} aria-label={t.remove}><h2>{t.remove}?</h2><p>{selected.source_filename}</p><div class="modal-actions"><button class="danger-solid" onclick={() => { const id = selected.id; confirmDelete = false; void action('delete_history', id); }}>{t.remove}</button><button class="ghost" onclick={() => confirmDelete = false}>{t.cancel}</button></div></div></div>{/if}{/if}
+			{#if error}<div class="toast" role="alert"><ErrorNotice {error} {locale}/><button title={locale === 'ru' ? 'Закрыть' : 'Dismiss'} aria-label={locale === 'ru' ? 'Закрыть ошибку' : 'Dismiss error'} onclick={() => error = ''}>×</button></div>{/if}
+			{#if confirmDelete}<div class="modal-wrap"><button class="modal-backdrop" disabled={deleting} aria-label={t.cancel} onclick={() => confirmDelete = false}></button><div class="modal" role="dialog" aria-modal="true" tabindex={-1} aria-label={t.remove}><h2>{t.remove}?</h2><p>{deleteIds.length === 1 ? items.find(item => item.id === deleteIds[0])?.source_filename : (locale === 'ru' ? `Выбрано записей: ${deleteIds.length}. Локальные архивы будут удалены.` : `${deleteIds.length} recordings selected. Local archives will be deleted.`)}</p><div class="modal-actions"><button class="danger-solid" disabled={deleting} onclick={() => void deleteConfirmed()}>{t.remove}</button><button class="ghost" disabled={deleting} onclick={() => confirmDelete = false}>{t.cancel}</button></div></div></div>{/if}
 		</main>
 	{/if}
 </div>
@@ -2943,7 +2991,7 @@
 	}
 	.recorder-failure-copy { display: grid; gap: 2px; min-width: 0; }
 	.recorder-failure-copy strong { color: var(--danger); font-size: 13px; }
-	.recorder-failure-message { color: var(--muted); overflow-wrap: anywhere; }
+
 	.recorder-failure-actions { display: flex; align-items: start; gap: 6px; }
 	.recorder-failure .technical-details { grid-column: 1 / -1; }
 	.recorder-failure-detail {
