@@ -3367,7 +3367,18 @@ fn stop_live_blocking(
             store.complete_live_archive(&id, duration, files.first().map(String::as_str), now_ms())
         {
             let message = format!("Audio archive saved but final metadata commit failed: {error}");
-            let _ = store.fail_if_not_cancelled(&id, &message, now_ms());
+            if !store
+                .fail_live_archive(
+                    &id,
+                    &message,
+                    Some(duration),
+                    files.first().map(String::as_str),
+                    now_ms(),
+                )
+                .unwrap_or(false)
+            {
+                let _ = store.fail_if_not_cancelled(&id, &message, now_ms());
+            }
             let _ = worker.0.send(());
             return Err(message);
         }
@@ -3390,7 +3401,16 @@ fn stop_live_blocking(
     if let Some(error) = live_error.or(capture_error) {
         if store.is_cancelled(&id).unwrap_or(false) {
             let _ = store.acknowledge_cancel(&id, now_ms());
-        } else {
+        } else if !store
+            .fail_live_archive(
+                &id,
+                &error,
+                Some(duration),
+                files.first().map(String::as_str),
+                now_ms(),
+            )
+            .unwrap_or(false)
+        {
             let _ = store.fail_if_not_cancelled(&id, &error, now_ms());
         }
         drop(capture);
@@ -3409,7 +3429,18 @@ fn stop_live_blocking(
         store.complete_live_archive(&id, duration, files.first().map(String::as_str), now_ms())
     {
         let message = format!("Audio archive saved but final metadata commit failed: {error}");
-        let _ = store.fail_if_not_cancelled(&id, &message, now_ms());
+        if !store
+            .fail_live_archive(
+                &id,
+                &message,
+                Some(duration),
+                files.first().map(String::as_str),
+                now_ms(),
+            )
+            .unwrap_or(false)
+        {
+            let _ = store.fail_if_not_cancelled(&id, &message, now_ms());
+        }
         let _ = worker.0.send(());
         return Err(message);
     }

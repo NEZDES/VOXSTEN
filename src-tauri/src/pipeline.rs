@@ -2693,6 +2693,77 @@ fn mib(bytes: u64) -> f64 {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "real CUDA live inference: needs isolated models and CUDA runtime"]
+    fn cuda_live_mixed_tracks_use_selected_model_without_fallback() {
+        let models = PathBuf::from(std::env::var_os("GIGAAM_TEST_MODELS").expect("models"));
+        let appdata = PathBuf::from(
+            std::env::var_os("VOXSTEN_CUDA_TEST_APPDATA").expect("isolated appdata"),
+        );
+        let variants = std::env::var("VOXSTEN_CUDA_TEST_VARIANTS")
+            .unwrap_or_else(|_| "v3_e2e_ctc.fp32,v3_e2e_ctc.int8".into());
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/besarab-clean.wav");
+        let mut reader = hound::WavReader::open(fixture).unwrap();
+        assert_eq!(reader.spec().sample_rate, 16_000);
+        assert_eq!(reader.spec().channels, 1);
+        let audio: Vec<f32> = reader.samples::<i16>()
+            .flat_map(|s| [s.unwrap() as f32 / 32768.0; 3]).collect();
+        for id in variants.split(',') {
+            let variant = ModelVariant::parse(id).unwrap();
+            let mut processor = NativeFileProcessor::load_live_with_config(
+                &models, variant,
+                DeviceConfig {
+                    mode: DeviceMode::GpuOnly,
+                    preferred_gpu: gpu_runtime::PreferredGpuProvider::Cuda,
+                    capture_profile_on_first_run: true,
+                    ..Default::default()
+                },
+                Some(&gpu_runtime::cuda_runtime_dir(&appdata)),
+            ).unwrap();
+            let mut tracks = [
+                (LiveScanner::new().unwrap(), SourceTrack::Microphone, 0.0, 0.0, 0usize),
+                (LiveScanner::new().unwrap(), SourceTrack::System, 0.0, 0.0, 0usize),
+            ];
+            for start in (0..audio.len()).step_by(24_000) {
+                let end = (start + 24_000).min(audio.len());
+                for (scanner, track, emitted, quiet, count) in &mut tracks {
+                    scanner.push(&audio[start..end], start).unwrap();
+                    let flush = end == audio.len();
+                    if flush { scanner.finish().unwrap(); }
+                    let (segments, next, silence) = processor.transcribe_live_ready(
+                        scanner, "cuda-live", *track, *count, *emitted, *quiet, flush,
+                    ).unwrap_or_else(|e| panic!("{} {track:?}: {e:#}", variant.id()));
+                    *count += segments.len();
+                    *emitted = next;
+                    *quiet = silence;
+                    scanner.discard_before(next.max(silence));
+                }
+            }
+            assert!(tracks.iter().all(|t| t.4 > 0), "both tracks must run ASR");
+            assert_eq!(processor.provider(), "CUDAExecutionProvider");
+            assert!(processor.fallback_reason().is_none());
+            let profile: serde_json::Value = serde_json::from_slice(
+                &fs::read(processor.profile_path.as_ref().expect("ORT profile")).unwrap(),
+            ).unwrap();
+            let summary = processor.profile_summary.as_ref().unwrap();
+            assert!(summary.gpu_nodes > 0, "ASR must actually execute CUDA kernels");
+            if variant.precision() == "fp32" {
+                assert!(profile.as_array().unwrap().iter().any(|e|
+                    e["name"].as_str().is_some_and(|n| n.contains("/encoder/pre_encode/conv/conv.0/Conv"))
+                        && e["args"]["op_name"] == "Conv"
+                        && e["args"]["provider"] == "CUDAExecutionProvider"
+                ), "first FP32 encoder convolution must actually execute on CUDA");
+            }
+            // INT8 ConvInteger kernels may be assigned to CPU by ORT at graph
+            // partitioning time. Report that explicitly; it is not a switch to
+            // a CPU-only session after a CUDA runtime failure.
+            println!("CUDA_LIVE_PASS variant={} mic_segments={} sys_segments={} gpu_nodes={} cpu_nodes={} fallback=None",
+                variant.id(), tracks[0].4, tracks[1].4, summary.gpu_nodes, summary.cpu_nodes);
+        }
+    }
+
     #[test]
     fn streaming_mix_preserves_fractional_track_offset() {
         use std::io::Read;

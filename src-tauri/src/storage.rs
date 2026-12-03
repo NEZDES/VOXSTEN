@@ -311,6 +311,29 @@ impl Store {
         transaction.commit()
     }
 
+    /// Terminal failure for a live session whose audio was already archived by
+    /// capture finalization. Unlike `fail_if_not_cancelled` this keeps the
+    /// archive reachable: the path and duration survive so the recording is
+    /// not orphaned and can be retried as a file job. Cancellation wins, as in
+    /// every other finalization write.
+    pub fn fail_live_archive(
+        &mut self,
+        id: &str,
+        error: &str,
+        duration: Option<f64>,
+        audio_path: Option<&str>,
+        now_ms: i64,
+    ) -> rusqlite::Result<bool> {
+        let changed = self.connection.execute(
+            "UPDATE transcriptions SET status = 'failed', completed_ms = ?5, error = ?2,
+                    duration_seconds = COALESCE(?3, duration_seconds),
+                    audio_path = COALESCE(?4, audio_path)
+             WHERE id = ?1 AND status = 'transcribing' AND cancel_requested = 0",
+            params![id, error, duration, audio_path, now_ms],
+        )?;
+        Ok(changed == 1)
+    }
+
     pub fn begin_live_finalization(&mut self, id: &str, now_ms: i64) -> rusqlite::Result<()> {
         self.connection.execute_batch(
             "CREATE TABLE IF NOT EXISTS live_finalizations (
@@ -1584,6 +1607,88 @@ mod tests {
         let item = store.get("tx").unwrap().unwrap();
         assert_eq!(item.status, TranscriptionStatus::Transcribing);
         assert!(item.audio_path.is_none());
+    }
+
+    #[test]
+    fn live_failure_keeps_archive_metadata_segments_and_retryability() {
+        let mut store = Store::memory().unwrap();
+        let mut record = transcription("live-failed", TranscriptionStatus::Queued);
+        record.kind = TranscriptionKind::Live;
+        store.enqueue(&record).unwrap();
+        store
+            .transition("live-failed", TranscriptionStatus::Preparing, 1, None)
+            .unwrap();
+        store
+            .transition("live-failed", TranscriptionStatus::Transcribing, 2, None)
+            .unwrap();
+        let segment = TranscriptSegment::new(
+            "live-failed",
+            0,
+            0.0,
+            1.0,
+            "уже распознано".into(),
+            SourceTrack::Microphone,
+            SegmentState::Final,
+        )
+        .unwrap();
+        store.append_segment(&segment).unwrap();
+        assert!(
+            store
+                .fail_live_archive(
+                    "live-failed",
+                    "asr failed",
+                    Some(7.5),
+                    Some("archive.flac"),
+                    9
+                )
+                .unwrap()
+        );
+        let failed = store.get("live-failed").unwrap().unwrap();
+        assert_eq!(failed.status, TranscriptionStatus::Failed);
+        assert_eq!(failed.error.as_deref(), Some("asr failed"));
+        assert_eq!(failed.audio_path.as_deref(), Some("archive.flac"));
+        assert_eq!(failed.duration_seconds, Some(7.5));
+        assert_eq!(failed.completed_ms, Some(9));
+        assert_eq!(store.segments("live-failed").unwrap(), [segment]);
+        // The retained archive keeps the failed live row retryable as a file job.
+        store.reset_for_retry("live-failed").unwrap();
+        let retried = store.get("live-failed").unwrap().unwrap();
+        assert_eq!(retried.status, TranscriptionStatus::Queued);
+        assert_eq!(retried.kind, TranscriptionKind::File);
+        assert_eq!(retried.source_path, "archive.flac");
+        assert_eq!(retried.audio_path.as_deref(), Some("archive.flac"));
+    }
+
+    #[test]
+    fn live_failure_never_overrides_a_cancelled_row() {
+        let mut store = Store::memory().unwrap();
+        let mut record = transcription("live-cancelled", TranscriptionStatus::Queued);
+        record.kind = TranscriptionKind::Live;
+        store.enqueue(&record).unwrap();
+        store
+            .transition("live-cancelled", TranscriptionStatus::Preparing, 1, None)
+            .unwrap();
+        store
+            .transition("live-cancelled", TranscriptionStatus::Transcribing, 2, None)
+            .unwrap();
+        store.request_cancel("live-cancelled", 3).unwrap();
+        assert!(
+            !store
+                .fail_live_archive(
+                    "live-cancelled",
+                    "asr failed",
+                    Some(2.0),
+                    Some("cancelled.flac"),
+                    4
+                )
+                .unwrap()
+        );
+        let row = store.get("live-cancelled").unwrap().unwrap();
+        assert_eq!(row.status, TranscriptionStatus::Transcribing);
+        assert_eq!(row.error, None);
+        assert!(row.audio_path.is_none());
+        assert!(row.duration_seconds.is_none());
+        assert!(store.is_cancelled("live-cancelled").unwrap());
     }
 
     #[test]

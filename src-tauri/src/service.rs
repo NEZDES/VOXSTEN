@@ -4094,7 +4094,18 @@ fn stop_live_blocking(
             crate::now_ms(),
         ) {
             let message = format!("Audio archive saved but final metadata commit failed: {error}");
-            let _ = store.fail_if_not_cancelled(&id, &message, crate::now_ms());
+            if !store
+                .fail_live_archive(
+                    &id,
+                    &message,
+                    Some(duration),
+                    files.first().map(String::as_str),
+                    crate::now_ms(),
+                )
+                .unwrap_or(false)
+            {
+                let _ = store.fail_if_not_cancelled(&id, &message, crate::now_ms());
+            }
             let _ = worker_tx.send(());
             return Err(message);
         }
@@ -4117,7 +4128,16 @@ fn stop_live_blocking(
     if let Some(error) = live_error.or(capture_error) {
         if store.is_cancelled(&id).unwrap_or(false) {
             let _ = store.acknowledge_cancel(&id, crate::now_ms());
-        } else {
+        } else if !store
+            .fail_live_archive(
+                &id,
+                &error,
+                Some(duration),
+                files.first().map(String::as_str),
+                crate::now_ms(),
+            )
+            .unwrap_or(false)
+        {
             let _ = store.fail_if_not_cancelled(&id, &error, crate::now_ms());
         }
         drop(capture);
@@ -4139,7 +4159,18 @@ fn stop_live_blocking(
         crate::now_ms(),
     ) {
         let message = format!("Audio archive saved but final metadata commit failed: {error}");
-        let _ = store.fail_if_not_cancelled(&id, &message, crate::now_ms());
+        if !store
+            .fail_live_archive(
+                &id,
+                &message,
+                Some(duration),
+                files.first().map(String::as_str),
+                crate::now_ms(),
+            )
+            .unwrap_or(false)
+        {
+            let _ = store.fail_if_not_cancelled(&id, &message, crate::now_ms());
+        }
         let _ = worker_tx.send(());
         return Err(message);
     }
