@@ -1,12 +1,16 @@
 /* Presentation-only integration layer; orchestration stays in +page.svelte. */
 :root { --nav-width:208px; }
-html body .app-shell.app-shell { position:relative; margin-left:var(--nav-width); width:calc(100% - var(--nav-width)); height:100dvh; grid-template-columns:minmax(0,1fr); grid-template-rows:54px auto minmax(0,1fr); isolation:isolate; }
+html body .app-shell.app-shell { position:relative; margin-left:var(--nav-width); width:calc(100% - var(--nav-width)); height:100dvh; grid-template-columns:minmax(0,1fr); grid-template-rows:64px auto minmax(0,1fr); isolation:isolate; }
 html body .app-shell.library-view.document-open { grid-template-columns:var(--sidebar-width) minmax(0,1fr); }
-html body .app-shell > .topbar { grid-row:1; grid-column:1/-1; padding:0 28px; min-height:54px; flex-wrap:nowrap; background:var(--bg); border-bottom-color:color-mix(in srgb,var(--border) 70%,transparent); gap:18px; }
+html body .app-shell > .topbar { grid-row:1; grid-column:1/-1; padding:0 24px; height:64px;min-height:64px; flex-wrap:nowrap; background:var(--bg); border-bottom-color:color-mix(in srgb,var(--border) 70%,transparent); gap:16px; }
 html body .app-shell.app-shell .topbar > .brand { display:none; }
 html body .app-shell.app-shell .workspace-location { display:flex;align-items:center;gap:12px;min-width:0;font-size:12px;color:var(--muted);white-space:nowrap; }
 html body .app-shell.app-shell .workspace-location strong { font-weight:500;color:var(--text); }
-html body .app-shell.app-shell .topbar-center { margin-left:auto;gap:8px;flex-wrap:nowrap; }
+html body .app-shell.app-shell .topbar-center { margin-left:auto;gap:8px;flex-wrap:nowrap;flex:1;min-width:0;justify-content:flex-end; }
+html body .app-shell.app-shell .topbar-center > .capture-bar { width:100%;max-width:780px; }
+html body .app-shell .recording-options-popover { top:70px; }
+@media(max-width:1100px){html body .app-shell.app-shell .workspace-location{display:none}}
+@media(max-width:600px){html body .app-shell > .topbar{padding:0 10px;gap:6px}html body .app-shell .header-web-status{display:none}}
 html body .app-shell.app-shell .gpu-pill,html body .app-shell.app-shell .profile-pill { border:0;background:transparent;font-size:12px;padding:0 7px;min-height:30px;color:var(--muted); }
 html body .app-shell.app-shell .gpu-pill:not(.gpu-warn) { background:none;color:var(--muted); }
 html body .app-shell.app-shell .gpu-pill small { font-size:10.5px; }
@@ -21,7 +25,7 @@ html body .app-shell.app-shell .record-toggle .record-dot { background:var(--acc
 html body .app-shell.app-shell .header-actions > button.drive-icon { border:0;background:transparent;width:28px; }
 html body .app-shell.app-shell .header-web-status { font-size:12px;color:var(--muted); }
 html body .app-shell > .hint { display:none; }
-html body .app-shell > .model-banner { position:absolute;top:54px;right:20px;z-index:35;max-width:440px;box-shadow:0 8px 24px #0002;border:1px solid var(--border);border-radius:8px;font-size:11px; }
+html body .app-shell > .model-banner { position:absolute;top:64px;right:20px;z-index:35;max-width:440px;box-shadow:0 8px 24px #0002;border:1px solid var(--border);border-radius:8px;font-size:11px; }
 html body .app-shell > main { grid-row:3;grid-column:1;display:flex;flex-direction:column;min-width:0;min-height:0;overflow-y:auto; }
 html body .app-shell.library-view.document-open > main { grid-column:2; }
 html body .app-shell > .sessions-pane,html body .app-shell > .sidebar-resizer { display:none; }

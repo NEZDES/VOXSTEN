@@ -38,6 +38,8 @@
 	import { onMount, tick } from 'svelte';
 	import AppRail from '#lib/ui/AppRail.svelte';
 	import HomeWorkspace from '#lib/ui/HomeWorkspace.svelte';
+	import CaptureBar from '#lib/ui/CaptureBar.svelte';
+	import RecordingOptionsPopover from '#lib/ui/RecordingOptionsPopover.svelte';
 	import HistoryWorkspace from '#lib/ui/HistoryWorkspace.svelte';
 	import ErrorNotice from '#lib/ui/ErrorNotice.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
@@ -120,6 +122,7 @@
 	}
 	let segmentRequest = 0;
 	let recording = $state(false);
+	let activeRecordingId = $state('');
 	let finalizing = $state(false);
 	let captureHealth = $state('');
 	let modelReady = $state(true);
@@ -140,7 +143,7 @@
 		is_system?: boolean;
 		warning?: string | null;
 	};
-	let liveSource = $state<LiveSource>('system_and_microphone');
+	let liveSource = $state<LiveSource>('microphone');
 	let appCaptureSupported = $state(false);
 	let captureApps = $state<CaptureApp[]>([]);
 	let captureAppPid = $state('');
@@ -160,7 +163,7 @@
 	);
 	let sourceChosen = false;
 	type HomeSource = 'microphone' | 'system' | 'application' | 'file';
-	let homeSource = $state<HomeSource>('microphone');
+	let homeSource = $derived<HomeSource>(isApplicationSource(liveSource) ? 'application' : liveSource === 'microphone' ? 'microphone' : 'system');
 	let primaryView = $state<'home' | 'history' | 'compare'>('home');
 	let treeBrowse = $state(false);
 	type RecordShortcut = { enabled: boolean; accelerator: string | null; warning?: string | null };
@@ -228,8 +231,8 @@
 		sourceChosen = true;
 		if (isApplicationSource(liveSource)) void refreshCaptureApps();
 	}
-	function chooseCaptureApp(event: Event & { currentTarget: HTMLSelectElement }) {
-		captureAppPid = event.currentTarget.value;
+	function chooseCaptureApp(value: string) {
+		captureAppPid = value;
 		const app = captureApps.find((entry) => String(entry.pid) === captureAppPid);
 		if (app) localStorage.setItem(lastAppKey, app.exe.toLowerCase());
 		else localStorage.removeItem(lastAppKey);
@@ -455,10 +458,7 @@
 	let captureExitNotice = $state('');
 	let timelineFilter = $state<'all' | 'decisions'>('all');
 
-	function rmsDb(level: number): string {
-		if (!level || level <= 0.0001) return '-∞ dB';
-		return `${Math.max(-60, Math.round(20 * Math.log10(level)))} dB`;
-	}
+
 	function providerBadgeLabel(status: GpuStatusReport | null): string {
 		if (!status) return 'GPU…';
 		const dev = status.active_device || status.gpus[0]?.name || '';
@@ -1081,9 +1081,7 @@
 	let editingNamePlace = $state<'list' | 'header' | ''>('');
 	let model = $state({ installed: false, downloading: false, downloaded_bytes: 0, total_bytes: 1, error: null as string | null });
 	let recordPanelOpen = $state(false);
-	let recordPanel = $state<HTMLElement>();
-	let recordPanelButton = $state<HTMLButtonElement>();
-	let recordPanelCloseButton = $state<HTMLButtonElement>();
+	let recordingOptionsTrigger: HTMLElement | null = null;
 	let sidebarWidth = $state(310);
 	let resizingSidebar = $state(false);
 	let busy = $state(false);
@@ -1195,20 +1193,25 @@
 		compareName = item?.source_filename ?? '';
 	}
 	function openHomeSource(source: HomeSource) {
-		homeSource = source;
 		if (source === 'file') { void pickFiles(); return; }
-		liveSource = source;
-		sourceChosen = true;
-		openRecordPanel();
+		if (recording || finalizing) return;
+		chooseSource(source);
+		if (source === 'application') openRecordPanel();
 	}
 	async function startHomeCapture() {
-		if (homeSource === 'file') { void pickFiles(); return; }
-		liveSource = homeSource;
+		if (recording || finalizing || busy) return;
 		sourceChosen = true;
-		openRecordPanel();
 		if (!browserMode && !model.installed) return;
-		if (isApplicationSource(liveSource)) { await refreshCaptureApps(); if (!captureApp) return; }
+		if (isApplicationSource(liveSource)) { await refreshCaptureApps(); if (!captureApp) { openRecordPanel(); return; } }
+		closeRecordPanel(false);
 		await startRecording();
+	}
+	async function openCurrentRecording() {
+		if (!activeRecordingId) {
+			await refresh();
+			activeRecordingId = items.find(item => item.kind === 'live' && item.status === 'transcribing' && !item.source_path)?.id ?? '';
+		}
+		if (activeRecordingId) await selectItem(activeRecordingId);
 	}
 	function friendlyError(item: Item) {
 		if (!item.error) return '';
@@ -1467,10 +1470,11 @@
 	}
 
 	function onKeydown(event: KeyboardEvent) {
+		if (event.defaultPrevented) return;
 		const el = document.activeElement as HTMLElement | null;
 		const typing = !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
 		if (event.key === 'Escape') {
-			if (recordPanelOpen && event.target instanceof Node && (recordPanel?.contains(event.target) || event.target === recordPanelButton)) {
+			if (recordPanelOpen) {
 				closeRecordPanel(); event.preventDefault(); return;
 			}
 			if (diarizationDialog) { diarizationDialog = false; event.preventDefault(); return; }
@@ -1486,7 +1490,7 @@
 			else if (editingId) editingId = null;
 			return;
 		}
-		if (typing || confirmDelete || event.key !== 'Delete' || (event.target instanceof Node && recordPanel?.contains(event.target))) return;
+		if (typing || confirmDelete || recordPanelOpen || event.key !== 'Delete') return;
 		event.preventDefault();
 		requestDelete();
 	}
@@ -1746,13 +1750,13 @@
 		try {
 			if (browserMode) {
 				if (recording && webSession) {
+					pausedElapsed = Math.max(0, paused ? pausedElapsed : uiNow - liveStarted);
 					finalizing = true;
 					await webSession.stop();
 					await putBrowserRecording({ id: webSession.sessionId, name: recordingName(), created_ms: liveStarted, duration_seconds: (Date.now() - liveStarted) / 1000 });
 					recording = false;
 					await refreshBrowser();
 					closeRecordPanel();
-					await selectItem(webSession.sessionId);
 				} else {
 					if (remoteUrl.trim()) {
 						const url = new URL(remoteUrl);
@@ -1763,15 +1767,16 @@
 					await putBrowserRecording({ id: webSession.sessionId, name: recordingName(), created_ms: liveStarted, duration_seconds: 0 });
 					if (isApplicationSource(liveSource)) throw new Error('Application capture requires Windows Desktop');
 					await webSession.start(liveSource);
+					activeRecordingId = webSession.sessionId;
 					recording = true;
 					await refreshBrowser();
-					await selectItem(webSession.sessionId);
 					captureHealth = webSession.capture.status.systemAudioUnavailable ? (locale === 'ru' ? 'Системное аудио недоступно: запись микрофона' : 'System audio is unavailable: recording microphone only') : '';
 				}
 				return;
 			}
 			if (!model.installed) { await invoke('download_model'); return; }
 			if (recording) {
+				pausedElapsed = Math.max(0, paused ? pausedElapsed : uiNow - liveStarted);
 				finalizing = true;
 				recording = false;
 				paused = false;
@@ -1797,11 +1802,12 @@
 			modelReady = false;
 			const status = await invoke<{ started_ms: number }>('start_live', { source: liveSource, application, microphone: showMicrophone ? microphone : null, archiveFormat, micGain, liveName: recordingName() });
 			liveStarted = status.started_ms;
+			activeRecordingId = '';
 			recording = true;
 			try {
 				await refresh();
 				const liveItem = items.find((item) => item.status === 'transcribing' && !item.source_path);
-				if (liveItem) await selectItem(liveItem.id);
+				if (liveItem) activeRecordingId = liveItem.id;
 			} catch {
 				// запись уже идёт; список подтянется следующим фоновым опросом
 			}
@@ -1814,13 +1820,14 @@
 	}
 
 	function openRecordPanel() {
+		if (recording || finalizing || busy) return;
+		recordingOptionsTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 		recordPanelOpen = true;
 		if (appSource && !recording) void refreshCaptureApps();
-		void tick().then(() => recordPanelCloseButton?.focus());
 	}
-	function closeRecordPanel() {
+	function closeRecordPanel(restoreFocus = true) {
 		recordPanelOpen = false;
-		recordPanelButton?.focus();
+		if (restoreFocus) recordingOptionsTrigger?.focus({ preventScroll: true });
 	}
 	function beginSidebarResize(event: PointerEvent) {
 		resizingSidebar = true;
@@ -2106,45 +2113,15 @@
 		<div class="workspace-location"><span>{locale === 'ru' ? 'Рабочее пространство' : 'Workspace'}</span><Icon name="chevron-right" size={12}/><strong>{summarySettingsOpen ? (settingsTab === 'recognition' ? (locale === 'ru' ? 'Модели' : 'Models') : settingsTab === 'runtime' ? (locale === 'ru' ? 'Среда выполнения' : 'Runtime') : (locale === 'ru' ? 'Настройки' : 'Settings')) : primaryView === 'home' ? (locale === 'ru' ? 'Новая расшифровка' : 'New transcript') : primaryView === 'compare' ? (locale === 'ru' ? 'Сравнение' : 'Compare') : (locale === 'ru' ? 'История' : 'Library')}</strong></div>
 
 		<div class="topbar-center">
-			{#if !browserMode && profiles.length}
-				<label class="profile-pill" title={locale === 'ru' ? 'Готовый профиль рабочей станции' : 'Workstation profile'}>
-					<span>{locale === 'ru' ? 'Режим' : 'Profile'}</span>
-					<select value={wsSettings.active_profile} disabled={recording} onchange={(e) => void applyProfileSelection(e.currentTarget.value)}>
-						{#each profiles as prof (prof.id)}
-							<option value={prof.id}>{profileLabel(prof.id, locale, prof.name)}</option>
-						{/each}
-					</select>
-				</label>
-			{/if}
-			{#if !browserMode && gpuStatus}
-				<button type="button" class="gpu-pill" class:gpu-warn={Boolean(gpuStatus.fallback_reason || gpuStatus.warning)} onclick={() => openSettings('runtime')} title={gpuStatus.fallback_reason || gpuStatus.warning || gpuStatus.gpus[0]?.name || 'ASR Device'}>
-					<span class="gpu-dot" class:gpu-ok={gpuStatus.active_provider?.includes('CUDA') || gpuStatus.active_provider?.includes('Dml') || gpuStatus.cuda_available_now || gpuStatus.directml_available_now}></span>
-					<span>{providerBadgeLabel(gpuStatus)}</span>
-					{#if gpuStatus.gpus[0]?.free_vram_mb != null}
-						<small>{gpuStatus.gpus[0].free_vram_mb} MB</small>
-					{/if}
-				</button>
-			{/if}
-			{#if shortcutEnabled && shortcutActive}
-				<span class="hotkey-pill" title={locale === 'ru' ? 'Глобальный хоткей записи' : 'Global recording shortcut'}>⌨ {shortcutActive}</span>
-			{/if}
-			{#if recording}
-				<div class="live-chip">
-					<span class="rec-pulse"></span>
-					<span>{new Date(Math.max(0, paused ? pausedElapsed : uiNow - liveStarted)).toISOString().slice(11, 19)}</span>
-					<button type="button" class="mini-btn" aria-label={paused ? (locale === 'ru' ? 'Продолжить запись' : 'Resume recording') : (locale === 'ru' ? 'Приостановить запись' : 'Pause recording')} onclick={() => void togglePause()}><Icon name={paused ? 'play' : 'pause'} size={15}/></button>
-					<button type="button" class="mini-btn stop" aria-label={locale === 'ru' ? 'Остановить запись' : 'Stop recording'} onclick={() => void stopRecording()}><Icon name="stop" size={14}/></button>
-				</div>
-			{/if}
+			<CaptureBar {locale} {recording} {paused} {finalizing} {busy}
+				elapsedMs={recording ? Math.max(0, paused ? pausedElapsed : uiNow - liveStarted) : finalizing ? pausedElapsed : 0}
+				micLevel={Math.min(1, micLevel * 4)} systemLevel={Math.min(1, systemLevel * 4)} {showMicrophone} showSystem={liveSource !== 'microphone'}
+				sourceLabel={appSource ? (captureApp?.name ?? (locale === 'ru' ? 'Приложение' : 'Application')) : liveSource === 'microphone' ? (locale === 'ru' ? 'Микрофон' : 'Microphone') : liveSource === 'system' ? (locale === 'ru' ? 'Система' : 'System') : (locale === 'ru' ? 'Система + микрофон' : 'System + microphone')}
+				ready={browserMode || model.installed} hasSession={Boolean(activeRecordingId)} optionsOpen={recordPanelOpen}
+				onrecord={() => void startHomeCapture()} onpause={() => void togglePause()} onstop={() => void stopRecording()} onopen={() => void openCurrentRecording()} onoptions={recordPanelOpen ? () => closeRecordPanel() : openRecordPanel}/>
 		</div>
 
 		<div class="header-actions">
-			{#if !driveBrowserOpen}
-				<button class="record-toggle" bind:this={recordPanelButton} aria-label={recording ? (locale === 'ru' ? 'Пульт записи' : 'Capture controls') : undefined} aria-controls={recordPanelOpen ? 'workstation-capture' : undefined} aria-expanded={recordPanelOpen} onclick={recordPanelOpen ? closeRecordPanel : openRecordPanel}>
-					<span class="record-dot" class:active={recording} aria-hidden="true"></span>
-					{recording ? (locale === 'ru' ? (paused ? 'Пауза' : 'Идёт запись') : (paused ? 'Paused' : 'Recording')) : (locale === 'ru' ? 'Записать' : 'Record')}
-				</button>
-			{/if}
 			{#if !browserMode}
 				<button class="ghost drive-icon" title="Google Drive" aria-label="Google Drive" aria-pressed={driveBrowserOpen} onclick={() => void openDriveBackups()}>
 					<svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18"><path fill="#34a853" d="M8.1 3h5.1l-8 14H.1z"/><path fill="#4285f4" d="M13.2 3 21 16.5l-2.5 4.4L10.7 7.4z"/><path fill="#fbbc04" d="M5.2 16.5H21l-2.5 4.4H2.7z"/></svg>
@@ -2154,118 +2131,21 @@
 		</div>
 	</header>
 
-	{#snippet captureConsole()}
-		<section id="workstation-capture" class="capture-drawer" aria-label={locale === 'ru' ? 'Пульт записи' : 'Capture controls'} bind:this={recordPanel}>
-			<div class="capture-heading">
-				<div>
-					<h2 id="workstation-capture-title">{locale === 'ru' ? 'Пульт захвата' : 'Capture console'}</h2>
-					<p>{browserMode ? (locale === 'ru' ? 'Запись в браузере' : 'Browser recording') : (locale === 'ru' ? 'Открытие пульта не сбрасывает текущий документ' : 'Opening console preserves active document')}</p>
-				</div>
-				<div class="capture-head-badges">
-					{#if !browserMode && gpuStatus}
-						<span class="chip-badge">{providerBadgeLabel(gpuStatus)}</span>
-					{/if}
-					{#if primaryView !== 'home'}<button class="ghost close-capture" bind:this={recordPanelCloseButton} aria-label={locale === 'ru' ? 'Закрыть пульт' : 'Close capture controls'} onclick={closeRecordPanel}><Icon name="close" size={17}/></button>{/if}
-				</div>
-			</div>
-
-			{#if browserMode}
-				<div class="capture-row-2">
-					<label>{locale === 'ru' ? 'Адрес сервера распознавания' : 'Recognition server URL'}<input bind:value={remoteUrl} placeholder="wss://your-server.example" disabled={recording} /></label>
-					<label>{locale === 'ru' ? 'Токен сервера распознавания' : 'Recognition server token'}<input type="password" bind:value={remoteToken} autocomplete="off" disabled={recording} /></label>
-				</div>
-			{/if}
-
-			<div class="capture-grid">
-				<div class="capture-col">
-					<label>{locale === 'ru' ? 'Тип источника' : 'Audio source'}
-						<select aria-label={locale === 'ru' ? 'Тип источника' : 'Audio source'} value={liveSource} disabled={recording || finalizing} onchange={(event) => chooseSource(event.currentTarget.value)}><option value="system_and_microphone">{locale === 'ru' ? 'Система + микрофон' : 'System + microphone'}</option><option value="system">{locale === 'ru' ? 'Система' : 'System'}</option><option value="microphone">{locale === 'ru' ? 'Микрофон' : 'Microphone'}</option>{#if appCaptureSupported}<option value="application">{locale === 'ru' ? 'Приложение' : 'Application'}</option><option value="application_and_microphone">{locale === 'ru' ? 'Приложение + микрофон' : 'Application + microphone'}</option>{/if}</select>
-					</label>
-
-					{#if appSource}
-						<div class="picker-card">
-							<div class="picker-bar">
-								<input type="search" bind:value={appSearch} placeholder={locale === 'ru' ? 'Поиск приложения (AyuGram, Zoom, Brave)…' : 'Search app…'} disabled={recording} />
-								<button class="ghost" disabled={recording || busy || appsLoading} onclick={() => void refreshCaptureApps()}>{locale === 'ru' ? 'Обновить список' : 'Refresh applications'}</button>
-							</div>
-							<label class="picker-toggle"><input type="checkbox" bind:checked={showAllApps} /> {locale === 'ru' ? 'Показать все фоновые процессы' : 'Show all background processes'}</label>
-							<label>{locale === 'ru' ? 'Приложение' : 'Application'}
-								<select aria-label={locale === 'ru' ? 'Приложение' : 'Application'} value={captureAppPid} onchange={chooseCaptureApp} disabled={recording || busy || appsLoading}>
-									<option value="">{appsLoading ? (locale === 'ru' ? 'Загрузка…' : 'Loading…') : (locale === 'ru' ? 'Выбрать приложение…' : 'Select application…')}</option>
-									{#each filteredCaptureApps as app (app.pid)}
-										<option value={String(app.pid)}>{app.audio_active ? '🔊 ' : ''}{app.name}{app.window_title ? ` — ${app.window_title}` : ''} · PID {app.pid}</option>
-									{/each}
-								</select>
-							</label>
-							{#if captureApp?.warning}<p class="warn-inline">{captureApp.warning}</p>{/if}
-							{#if appsError}<span class="hint" role="alert">{appsError}</span>{/if}
-							<span class="hint capture-no-fallback">{locale === 'ru' ? 'Системный звук не подменяет приложение: захват начнётся только после выбора процесса.' : 'System sound never substitutes for the app: capture begins only after you choose a process.'}</span>
-						<details class="technical-details">
-							<summary>{locale === 'ru' ? 'Технические детали захвата' : 'Capture details'}</summary>
-							<div class="technical-body">
-								{#if captureApp}<span class="hint capture-exe" title={captureApp.exe}>{captureApp.exe}</span>{/if}
-								<span class="hint">{locale === 'ru' ? 'Записывается дерево выбранного процесса. У браузера могут попасть и другие вкладки.' : 'Records the selected process tree. Other browser tabs may be included.'}</span>
-							</div>
-						</details>
-						</div>
-					{/if}
-				</div>
-
-				<div class="capture-col">
-					{#if showMicrophone}
-						<label>{locale === 'ru' ? 'Микрофон' : 'Microphone'}
-							<select aria-label={locale === 'ru' ? 'Микрофон' : 'Microphone'} bind:value={microphone} disabled={recording || finalizing}>{#if !microphones.length}<option value="">{locale === 'ru' ? 'Микрофон по умолчанию' : 'Default microphone'}</option>{/if}{#each microphones as device}<option value={device}>{device}</option>{/each}</select>
-						</label>
-					{/if}
-					<div class="capture-advanced-box">
-						<span class="box-subhead">{locale === 'ru' ? 'Дополнительные параметры записи' : 'Additional capture options'}</span>
-						{#if showMicrophone}
-							<label>{locale === 'ru' ? 'Усиление микрофона' : 'Microphone gain'}
-								<span class="gain-row"><input type="range" aria-label={locale === 'ru' ? 'Усиление микрофона' : 'Microphone gain'} min="0.5" max="10" step="0.5" bind:value={micGain} oninput={() => { if (!browserMode) void invoke('set_mic_gain', { micGain }).catch(() => {}); }} /><b>{micGain.toFixed(1)}×</b></span>
-							</label>
-						{/if}
-						{#if browserMode}
-							<span class="hint">{locale === 'ru' ? 'Браузер записывает Opus в Ogg или WebM, в зависимости от поддержки.' : 'Browser capture uses Opus in Ogg or WebM, depending on browser support.'}</span>
-						{:else}
-							<label>{locale === 'ru' ? 'Формат записи' : 'Recording format'}
-								<select aria-label={locale === 'ru' ? 'Формат записи' : 'Recording format'} value={archiveFormat} disabled={recording || busy || finalizing} onchange={(event) => chooseRecordingFormat(event.currentTarget.value)}><option value="flac">FLAC</option><option value="wav">WAV</option><option value="mp3">MP3</option><option value="ogg">Ogg/Opus · 48 kbit/s</option></select>
-							</label>
-							<span class="hint">{locale === 'ru' ? 'Для компактного архива рекомендуем Ogg/Opus.' : 'Recommended: Ogg/Opus for compact archives.'}</span>
-						{/if}
-					</div>
-				</div>
-
-				<div class="capture-col capture-transport-col">
-					<div class="meters">
-						{#if showMicrophone}
-							<div class="meter-row">
-								<span>{locale === 'ru' ? 'Микрофон' : 'Microphone'}</span>
-								<div class="meter-bar"><i style={`--level:${Math.min(1, micLevel * 4)}`}></i></div>
-								<small>{rmsDb(micLevel)}</small>
-							</div>
-						{/if}
-						{#if liveSource !== 'microphone'}
-							<div class="meter-row">
-								<span>{appSource ? (locale === 'ru' ? 'Приложение' : 'Application') : (locale === 'ru' ? 'Система' : 'System')}</span>
-								<div class="meter-bar"><i class="sys" style={`--level:${Math.min(1, systemLevel * 4)}`}></i></div>
-								<small>{rmsDb(systemLevel)}</small>
-							</div>
-						{/if}
-					</div>
-					<div class="timer-readout">
-						<strong>{recording ? new Date(Math.max(0, paused ? pausedElapsed : uiNow - liveStarted)).toISOString().slice(11, 19) : '00:00:00'}</strong>
-						<span>{recording ? (paused ? (locale === 'ru' ? 'На паузе' : 'Paused') : (!modelReady ? (locale === 'ru' ? 'Подготовка ASR…' : 'Preparing recognition…') : (locale === 'ru' ? 'Идёт захват' : 'Recording'))) : (finalizing ? (locale === 'ru' ? 'Финализация архива…' : 'Finalizing archive…') : (locale === 'ru' ? 'Готово к захвату' : 'Ready to record'))}</span>
-					</div>
-					<div class="transport">
-						<button class="ghost" onclick={() => void pickFiles()}><Icon name="upload" size={16}/>{locale === 'ru' ? 'Открыть файл' : 'Import audio'}</button>
-						<button class="record-action" disabled={recording || busy || finalizing || (appSource && (!captureApp || appsLoading))} onclick={() => void startRecording()}><span class="transport-large">●</span>{locale === 'ru' ? 'Запись' : 'Record'}</button>
-						<button class="ghost pause-action" class:pressed={paused} aria-pressed={paused} disabled={!recording || busy} onclick={() => void togglePause()}><span class="pause-bars transport-pause" class:pause-blink={paused} aria-hidden="true"><i></i><i></i></span>{t.pause}</button>
-						<button class="ghost" disabled={!recording || busy} onclick={() => void stopRecording()}><span class="transport-large">■</span>{locale === 'ru' ? 'Стоп' : 'Stop'}</button>
-					</div>
-				</div>
-			</div>
-		</section>
-	{/snippet}
+	<RecordingOptionsPopover {locale} open={recordPanelOpen} locked={recording || finalizing || busy}
+		source={liveSource} onSource={chooseSource} {microphone} {microphones} onMicrophone={(value) => microphone = value}
+		{micGain} onMicGain={(value) => { micGain = value; if (!browserMode) void invoke('set_mic_gain', { micGain }).catch(() => {}); }}
+		{archiveFormat} onArchiveFormat={chooseRecordingFormat} appSupported={appCaptureSupported}
+		apps={filteredCaptureApps.map(app => ({ value: String(app.pid), label: `${app.audio_active ? '🔊 ' : ''}${app.name}${app.window_title ? ` — ${app.window_title}` : ''} · PID ${app.pid}` }))}
+		application={captureAppPid} onApplication={chooseCaptureApp}
+		{appsLoading} onRefreshApps={() => void refreshCaptureApps()} applicationSearch={appSearch} onSearch={(value) => appSearch = value}
+		{showAllApps} onShowAllApps={(value) => showAllApps = value} onclose={() => closeRecordPanel()}>
+		{#if browserMode}
+			<label class="recording-connection">{locale === 'ru' ? 'Адрес сервера распознавания' : 'Recognition server URL'}<input bind:value={remoteUrl} placeholder="wss://your-server.example" disabled={recording} /></label>
+			<label class="recording-connection">{locale === 'ru' ? 'Токен сервера распознавания' : 'Recognition server token'}<input type="password" bind:value={remoteToken} autocomplete="off" disabled={recording} /></label>
+		{/if}
+		{#if appSource && captureApp?.warning}<p class="hint">{captureApp.warning}</p>{/if}
+		{#if appSource && appsError}<ErrorNotice error={appsError} {locale}/>{/if}
+	</RecordingOptionsPopover>
 
 	{#if !driveBrowserOpen}
 		<aside class="sessions-pane">
@@ -2314,8 +2194,8 @@
 		{/if}
 
 		<main ondragover={(event) => { if (browserMode) event.preventDefault(); }} ondrop={(event) => void dropBrowserFiles(event)}>
-			{#if recordPanelOpen && primaryView !== 'home'}{@render captureConsole()}{/if}
-			{#if recording}<div class="live-strip"><strong>REC</strong><span>{new Date(Math.max(0, paused ? pausedElapsed : uiNow - liveStarted)).toISOString().slice(11,19)}</span>{#if paused}<span class="pause-blink">{locale === 'ru' ? 'Пауза' : 'Paused'}</span>{/if}{#if !modelReady}<span>{locale === 'ru' ? 'Загрузка модели…' : 'Loading model…'}</span>{:else}<span>MIC <i style={`--level:${Math.min(1,micLevel*4)}`}></i></span><span>SYS <i style={`--level:${Math.min(1,systemLevel*4)}`}></i></span>{/if}</div>{/if}
+
+
 			{#if gpuStatus?.fallback_reason && !browserMode}
 				<div class="alert-strip warn" role="status">
 					<span>{gpuStatus.fallback_reason}</span>
@@ -2347,7 +2227,7 @@
 			{/if}
 
 			{#if primaryView === 'home'}
-				<HomeWorkspace {locale} controls={captureConsole} source={homeSource} {recording} disabled={recording || finalizing || busy || (!browserMode && !model.installed) || (homeSource === 'application' && !appCaptureSupported)} appSupported={appCaptureSupported} modelInstalled={model.installed} external={browserMode || externalStt.enabled} recent={items} onsource={(source) => { homeSource = source; if (source !== 'file') { liveSource = source; sourceChosen = true; } }} onrecord={() => void startHomeCapture()} onimport={() => void pickFiles()} onoptions={openRecordPanel} onselect={(id) => void selectItem(id)} onhistory={() => navigatePrimary('history')} onmodels={() => openSettings('recognition')} />
+				<HomeWorkspace {locale} source={homeSource} recording={recording || finalizing} {paused} disabled={busy || (!browserMode && !model.installed) || (homeSource === 'application' && !appCaptureSupported)} appSupported={appCaptureSupported} modelInstalled={model.installed} external={browserMode || externalStt.enabled} recent={items} onsource={openHomeSource} onrecord={() => void startHomeCapture()} oncurrent={() => void openCurrentRecording()} onimport={() => void pickFiles()} onoptions={openRecordPanel} onselect={(id) => void selectItem(id)} onhistory={() => navigatePrimary('history')} onmodels={() => openSettings('recognition')} />
 			{:else if primaryView === 'compare'}
 				<section class="compare-view" aria-label={locale === 'ru' ? 'Сравнение моделей' : 'Model comparison'}>
 					<header class="view-head">
@@ -2749,49 +2629,7 @@
 		display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
 		min-width: 0;
 	}
-	.profile-pill, .gpu-pill, .hotkey-pill, .live-chip {
-		display: inline-flex; align-items: center; gap: 6px;
-		height: 30px; padding: 0 11px;
-		border: 1px solid var(--border);
-		border-radius: 999px;
-		background: var(--surface-2);
-		font-size: 12px;
-	}
-	.gpu-pill:not(.gpu-warn) {
-		background: var(--ok-bg);
-		border-color: var(--ok-border);
-		color: var(--ok-text);
-	}
-	.profile-pill span { color: var(--muted); font-size: 11px; }
-	.profile-pill select {
-		border: 0; background: transparent; font-weight: 600; font-size: 12px;
-		cursor: pointer; padding-right: 4px; outline: none;
-	}
-	.profile-pill select option { background: var(--surface); color: var(--text); }
-	.gpu-pill { cursor: pointer; font-weight: 600; }
-	.gpu-pill small { opacity: 0.85; font-weight: 500; font-family: var(--mono); font-size: 11px; }
-	.gpu-pill.gpu-warn { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, var(--surface)); }
-	.gpu-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
-	.gpu-dot.gpu-ok { background: var(--ok); }
-	.hotkey-pill { font-family: var(--mono); font-size: 11px; color: var(--muted); }
 
-	.live-chip {
-		border-color: var(--danger);
-		background: color-mix(in srgb, var(--danger) 14%, var(--surface));
-		font-family: var(--mono); font-weight: 700;
-	}
-	.rec-pulse {
-		width: 8px; height: 8px; border-radius: 50%;
-		background: var(--danger);
-		animation: pulseRec 1.2s ease-in-out infinite;
-	}
-	@keyframes pulseRec { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
-	.mini-btn {
-		border: 1px solid var(--border); background: var(--surface);
-		border-radius: 6px; width: 22px; height: 22px; padding: 0;
-		display: grid; place-items: center; font-size: 11px; cursor: pointer;
-	}
-	.mini-btn.stop { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 50%, var(--border)); }
 
 	.header-actions { display: flex; align-items: center; gap: 6px; }
 	.header-actions > button.ghost {
@@ -2799,87 +2637,10 @@
 		width: 34px; height: 34px; padding: 0; border-radius: 8px;
 		border: 1px solid var(--border); background: var(--surface-2);
 	}
-	.record-toggle {
-		display: inline-flex; align-items: center; gap: 7px;
-		height: 34px; padding: 0 14px;
-		border-radius: 8px; border: 1px solid var(--accent);
-		background: var(--accent); color: #fff;
-		font-weight: 700; font-size: 12.5px; cursor: pointer; white-space: nowrap;
-		box-shadow: 0 1px 3px rgba(232, 99, 37, 0.25);
-	}
-	.record-toggle:hover { background: var(--accent-hover); }
-	.record-dot { width: 8px; height: 8px; border-radius: 50%; background: #fff; }
-	.record-dot.active { background: #fde047; animation: pulseRec 1.1s infinite; }
 
-	/* Variant A: Docked Capture Console (never resets transcript) */
-	.capture-drawer {
-		grid-column: 1 / -1;
-		border-bottom: 1px solid var(--border);
-		background: var(--surface-2);
-		padding: 12px 18px 14px;
-		display: grid; gap: 10px;
-		z-index: 25;
-	}
-	.capture-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-	.capture-heading h2 { margin: 0; font-size: 15px; font-weight: 700; }
-	.capture-heading p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
-	.capture-head-badges { display: flex; align-items: center; gap: 8px; }
-	.chip-badge {
-		font-size: 11px; padding: 3px 9px; border-radius: 999px;
-		background: var(--surface); border: 1px solid var(--border);
-	}
-	.close-capture { width: 30px; height: 30px; padding: 0; font-size: 18px; line-height: 1; }
-	.capture-grid {
-		display: grid;
-		grid-template-columns: repeat(3, minmax(0, 1fr));
-		gap: 12px;
-		align-items: start;
-	}
-	.capture-col {
-		display: flex; flex-direction: column; gap: 8px; min-width: 0;
-		padding: 10px 12px; border-radius: 10px;
-		background: var(--surface); border: 1px solid var(--border);
-	}
-	.capture-col label { display: grid; gap: 4px; font-size: 12px; font-weight: 600; }
-	.capture-col input[type="search"], .capture-col select {
-		width: 100%; min-width: 0; padding: 7px 9px;
-		border: 1px solid var(--border); border-radius: 7px;
-		background: var(--surface-2); color: var(--text); font-weight: 400;
-	}
-	.picker-card { display: grid; gap: 6px; }
-	.picker-bar { display: flex; gap: 6px; align-items: center; }
-	.picker-bar input { flex: 1; }
-	.picker-toggle { display: flex !important; align-items: center; gap: 6px; font-weight: 500 !important; font-size: 11.5px !important; }
-	.capture-exe { font-family: var(--mono); font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
-	.warn-inline {
-		margin: 0; padding: 6px 8px; border-radius: 6px;
-		border: 1px solid var(--warn);
-		background: color-mix(in srgb, var(--warn) 12%, transparent);
-		font-size: 11.5px; line-height: 1.35;
-	}
-	.capture-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-	.gain-row { display: flex; align-items: center; gap: 8px; }
-	.gain-row input { flex: 1; accent-color: var(--accent); }
-	.gain-row b { font-size: 12px; min-width: 34px; text-align: right; font-family: var(--mono); }
-	.meters { display: grid; gap: 6px; }
-	.meter-row { display: grid; grid-template-columns: max-content minmax(0, 1fr) auto; align-items: center; gap: 8px; font-size: 11.5px; }
-	.meter-row > span { white-space: nowrap; }
-	.meter-bar { height: 7px; border-radius: 999px; background: var(--surface-2); overflow: hidden; border: 1px solid var(--border); }
-	.meter-bar i { display: block; height: 100%; width: calc(var(--level) * 100%); background: var(--ok); transition: width 0.1s linear; }
-	.meter-bar i.sys { background: var(--accent); }
-	.meter-row small { font-family: var(--mono); color: var(--muted); text-align: right; }
-	.timer-readout { display: flex; justify-content: space-between; align-items: baseline; padding: 4px 2px; }
-	.timer-readout strong { font: 700 20px var(--mono); letter-spacing: 0.02em; }
-	.timer-readout span { font-size: 11.5px; color: var(--muted); }
-	.transport { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-	.transport button {
-		display: flex; align-items: center; justify-content: center; gap: 5px;
-		height: 36px; padding: 0 8px; border-radius: 8px; font-weight: 700; font-size: 12.5px; cursor: pointer;
-	}
-	.transport .record-action { background: var(--danger); border: 1px solid var(--danger); color: #fff; }
-	.transport .ghost { border: 1px solid var(--border); background: var(--surface-2); }
-	.transport-large { font-size: 18px; line-height: 1; }
-	.pause-action.pressed { background: var(--accent-soft); border-color: var(--accent); }
+
+	.recording-connection { display:grid;gap:5px;font-size:12px;color:var(--muted); }
+	.recording-connection input { width:100%;min-width:0; }
 
 	/* Variant B Left Column: Sessions Tree */
 	.sessions-pane {
@@ -2972,12 +2733,7 @@
 		display: flex; flex-direction: column;
 		background: var(--bg); position: relative;
 	}
-	.live-strip {
-		display: flex; align-items: center; gap: 14px; padding: 6px 18px;
-		background: var(--danger); color: #fff; font: 700 11px var(--mono);
-	}
-	.live-strip span { display: inline-flex; align-items: center; gap: 6px; }
-	.live-strip i { display: block; width: 64px; height: 5px; border-radius: 3px; background: linear-gradient(90deg, #fff calc(var(--level)*100%), #ffffff44 0); }
+
 	.alert-strip {
 		display: flex; justify-content: space-between; align-items: center; gap: 10px;
 		padding: 7px 16px; font-size: 12px; border-bottom: 1px solid var(--border);
@@ -3106,11 +2862,7 @@
 	}
 	.header-actions :global(.drive-menu-content) { bottom: auto; top: calc(100% + 6px); left: auto; right: 0; }
 
-	.capture-advanced-box {
-		display: grid; gap: 8px; padding: 8px 10px;
-		border-radius: 8px; border: 1px dashed var(--border); background: var(--surface-2);
-	}
-	.box-subhead { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+
 
 
 	.hint { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
@@ -3186,10 +2938,10 @@
 	.processing-body { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding-top: 6px; }
 	.doc-status-line { font-variant-numeric: tabular-nums; }
 	.doc-error { color: var(--warn); }
-	.capture-no-fallback { color: var(--warn); font-weight: 600; }
+
 	.technical-details { margin-top: 2px; }
 	.technical-details summary { cursor: pointer; color: var(--muted-2); font-size: 11px; }
-	.technical-body { display: grid; gap: 4px; padding-top: 4px; }
+
 	.settings-tabs button[aria-pressed="true"] { color: var(--accent-bright); }
 
 	@media (max-width: 980px) {
@@ -3200,7 +2952,6 @@
 	}
 	@media (max-width: 1060px) {
 		.call-map { display: none; }
-		.capture-grid { grid-template-columns: 1fr; }
 	}
 	@media (max-width: 740px) {
 		.app-shell { grid-template-columns: 1fr; grid-template-rows: auto auto 220px minmax(0, 1fr); }
