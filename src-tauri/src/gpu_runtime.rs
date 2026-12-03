@@ -1525,7 +1525,7 @@ mod tests {
             preferred_gpu: PreferredGpuProvider::Cuda,
             ..Default::default()
         };
-        let built = build_asr_session(&asr_model, &cfg, Some(&dest), None, None)
+        let mut built = build_asr_session(&asr_model, &cfg, Some(&dest), None, None)
             .expect("GPU-only CUDA ASR session must be built");
         println!(
             "CUDA_SESSION provider={} device={} cold_ms={} fallback={:?}",
@@ -1537,5 +1537,23 @@ mod tests {
             "GPU-only must not report a fallback: {:?}",
             built.fallback_reason
         );
+        // The small runtime probe has no convolution. Exercise the exact
+        // live chunk shapes that failed in the encoder's first Conv1d.
+        for frames in [259usize, 336, 423] {
+            let features = ort::value::Tensor::from_array((
+                [1usize, 64, frames],
+                vec![0f32; 64 * frames].into_boxed_slice(),
+            ))
+            .unwrap();
+            let lengths = ort::value::Tensor::from_array(([1usize], vec![frames as i64])).unwrap();
+            built
+                .session
+                .run(ort::inputs![
+                    "features" => features,
+                    "feature_lengths" => lengths,
+                ])
+                .unwrap_or_else(|err| panic!("CUDA Conv failed at {frames} frames: {err}"));
+            println!("CUDA_CONV_PASS frames={frames}");
+        }
     }
 }
