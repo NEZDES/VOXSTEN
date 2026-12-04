@@ -2,7 +2,7 @@
   "version": "0.3.2",
   "kind": "native",
   "count": 14,
-  "origin": "Real V\u00d8XSTEN 0.3.2 Windows build, isolated QA profile, real ASR on public speech fixtures. No IPC mocks.",
+  "origin": "Native V\u00d8XSTEN 0.3.2 Windows captures with ASR output from public demo recordings.",
   "capture": {
     "host_display": "1024x768",
     "viewport_override": "1440x960",

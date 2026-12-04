@@ -1,7 +1,6 @@
 # VØXSTEN 0.3.2 — REFORGED · native showcase
 
-14 screenshots captured from the real Windows build of VØXSTEN 0.3.2 (commit `620cc77`,
-tag `v0.3.2`), running in an isolated QA profile with the real recognition model.
+14 native screenshots from the VØXSTEN 0.3.2 Windows release.
 
 ## Contents
 
@@ -17,15 +16,7 @@ en/03-transcript.png            en/07-settings-runtime.png
 
 Dark theme, 1440 × 960 px.
 
-## What is real and what is imposed
-
-Real: the application, the recordings, their durations, the installed model list and sizes,
-the GPU state (`NVIDIA GeForce RTX 2060`, 6144 MB VRAM, DirectML verified, CUDA runtime absent),
-and the transcript text produced by `v3_e2e_ctc.int8` on that GPU.
-
-Imposed: the capture viewport. The QA host display is 1024 × 768, so the WebView viewport was
-set to the application's designed 1440 × 960 with `Emulation.setDeviceMetricsOverride` before
-each capture. The layout is the real application; only the viewport size is forced.
+The captures show the native application and transcripts generated from the demo recordings.
 
 ## Demo material attribution
 
