@@ -1,0 +1,380 @@
+/* ==========================================================================
+   VØXSTEN Adaptive UI — presentation layer, imported LAST after industrial.css.
+   Owns the shared scale tokens and targeted sizing overrides only. Colour,
+   typography family and layout structure remain Industrial Editorial.
+
+   Scale model
+   -----------
+   --ui-font-base is the single source. `auto` is fluid with the window CSS
+   width (CSS px already account for OS DPI, so no DPR math here):
+     1280×720 = 16px · 1920×1080 ≈ 18px · 2560×1440 ≈ 21px · 3840×2160 = 26px
+   Manual factors pin 16px × factor. Every other token derives from it, so
+   controls, rail, capture strip, icons and type move together.
+
+   Do not add `transform: scale()` or `zoom` to the app; scale via these tokens.
+   ========================================================================== */
+
+:root {
+	/* Auto: fluid with window width, clamped for readability. */
+	--ui-font-base: clamp(16px, calc(10px + 0.42vw), 26px);
+	--ui-scale: 1;
+
+	--ui-font-xs: max(12px, calc(var(--ui-font-base) * 0.75));
+	--ui-font-sm: max(14px, calc(var(--ui-font-base) * 0.875));
+	--ui-font-lg: calc(var(--ui-font-base) * 1.15);
+	--ui-font-title: clamp(20px, calc(var(--ui-font-base) * 1.45), 40px);
+
+	--ui-space-1: calc(var(--ui-font-base) * 0.25);
+	--ui-space-2: calc(var(--ui-font-base) * 0.5);
+	--ui-space-3: calc(var(--ui-font-base) * 0.75);
+	--ui-space-4: var(--ui-font-base);
+	--ui-space-6: calc(var(--ui-font-base) * 1.5);
+
+	--ui-control: clamp(32px, calc(var(--ui-font-base) * 2.25), 54px);
+	--ui-control-sm: clamp(28px, calc(var(--ui-font-base) * 2), 48px);
+	--ui-icon: calc(var(--ui-font-base) * 1.125);
+	--ui-icon-btn: var(--ui-control);
+
+	--ui-nav-width: clamp(200px, calc(var(--ui-font-base) * 12.5), 330px);
+	--ui-capture-height: clamp(112px, calc(var(--ui-font-base) * 8.25), 210px);
+	--ui-meter-max: clamp(240px, 25vw, 480px);
+	--ui-transcript-max: clamp(640px, 56rem, 1080px);
+}
+
+/* Manual factors: comfortable desktop baseline is 16px = 100%. */
+:root[data-ui-scale='100'] { --ui-font-base: 16px; --ui-scale: 1; }
+:root[data-ui-scale='110'] { --ui-font-base: 17.6px; --ui-scale: 1.1; }
+:root[data-ui-scale='125'] { --ui-font-base: 20px; --ui-scale: 1.25; }
+:root[data-ui-scale='150'] { --ui-font-base: 24px; --ui-scale: 1.5; }
+
+/* Aliases consumed by existing Industrial Editorial selectors. Declared on
+   html body so they outrank the workstation token block, which also targets
+   html body. */
+html body {
+	--control: var(--ui-control);
+	--control-sm: var(--ui-control-sm);
+	--icon-btn: var(--ui-icon-btn);
+	--nav-width: var(--ui-nav-width);
+	--capture-height: var(--ui-capture-height);
+	font-size: var(--ui-font-base);
+}
+
+html { font-size: var(--ui-font-base); }
+html body .app-shell .home-workspace { max-width: min(100%, calc(var(--ui-font-base) * 86)); }
+@media (max-width: 520px) {
+	html body .app-rail .rail-nav .key-text { display: none; }
+	html body .app-rail .rail-nav button { min-height: 48px; padding: 4px; }
+	html body .app-rail .rail-nav button svg { width: 22px; height: 22px; }
+	html body .app-rail .rail-preferences button { font-size: 12px; padding: 0 5px; }
+}
+
+/* Small windows reflow; explicit manual factors remain effective. */
+@media (max-width: 960px) {
+	:root:not([data-ui-scale]), :root[data-ui-scale='auto'] { --ui-font-base: 14px; }
+	html body,
+	html body[data-ui-scale] {
+		--ui-nav-width: 0px;
+		--nav-width: 0px;
+		--ui-capture-height: clamp(120px, 12vw, 146px);
+		--ui-meter-max: min(100%, 520px);
+	}
+}
+
+@media (max-width: 740px) {
+	html body,
+	html body[data-ui-scale] {
+
+		--ui-control: 44px;
+		--ui-control-sm: 38px;
+		--ui-icon-btn: 44px;
+		--ui-icon: 20px;
+		--ui-capture-height: max(146px, calc(var(--ui-font-base) * 9));
+		--ui-meter-max: 100%;
+	}
+}
+
+@media (pointer: coarse) {
+	html body {
+		--ui-control: 44px;
+		--ui-control-sm: 38px;
+		--ui-icon-btn: 44px;
+		--ui-icon: 20px;
+	}
+}
+
+/* --------------------------------------------------------------------------
+   Shell: capture strip, sessions pane, document head, footer
+   -------------------------------------------------------------------------- */
+
+html body .app-shell.app-shell > .topbar {
+	padding: calc(var(--ui-space-2) + 2px) var(--ui-space-4);
+	gap: var(--ui-space-2);
+}
+
+html body .app-shell.app-shell .workspace-location { font-size: var(--ui-font-sm); }
+html body .app-shell.app-shell .header-actions { gap: var(--ui-space-2); }
+html body .app-shell.app-shell .brand-name { font-size: calc(var(--ui-font-base) * 0.875); }
+html body .app-shell.app-shell .brand-tagline { font-size: var(--ui-font-xs); }
+html body .app-shell.app-shell .recording-connection { font-size: var(--ui-font-sm); }
+html body .app-shell.app-shell .header-actions .record-toggle {
+	min-height: var(--ui-control-sm);
+	font-size: var(--ui-font-sm);
+	padding: 0 var(--ui-space-3);
+}
+html body .app-shell.app-shell :is(.gpu-pill, .profile-pill) { font-size: var(--ui-font-sm); min-height: var(--ui-control-sm); }
+html body .app-shell.app-shell :is(.gpu-pill, .profile-pill) small { font-size: var(--ui-font-xs); }
+html body .app-shell.app-shell .header-web-status { font-size: var(--ui-font-sm); }
+html body .app-shell.app-shell .tree-label { font-size: var(--ui-font-sm); }
+html body .app-shell.app-shell .call-map .map-head h2 { font-size: var(--ui-font-xs); }
+html body .app-shell.app-shell .call-map :is(button, a) { font-size: var(--ui-font-xs); }
+html body .app-shell.app-shell .call-map time { font-size: var(--ui-font-xs); }
+
+html body .app-shell.app-shell .library-heading { padding: var(--ui-space-6) var(--ui-space-4) var(--ui-space-4); }
+html body .app-shell.app-shell .library-heading h2 { font-size: calc(var(--ui-font-base) * 1.1); margin-bottom: var(--ui-space-1); }
+html body .app-shell.app-shell .library-heading p { font-size: var(--ui-font-sm); }
+html body .app-shell.app-shell .search input { font-size: var(--ui-font-sm); }
+html body .app-shell.app-shell .tree-row .item { padding: var(--ui-space-3) var(--ui-space-2); min-height: calc(var(--ui-control) * 1.8); }
+html body .app-shell.app-shell .item strong { font-size: var(--ui-font-sm); }
+html body .app-shell.app-shell .item-meta { font-size: var(--ui-font-xs); gap: var(--ui-space-2); }
+html body .app-shell.app-shell .sidebar-actions { padding: var(--ui-space-3) var(--ui-space-4); }
+html body .app-shell.app-shell .sidebar-actions button { min-height: var(--ui-control); font-size: var(--ui-font-sm); }
+
+html body .app-shell.app-shell .document-head {
+	padding: var(--ui-space-6) calc(var(--ui-space-6) + var(--ui-space-1)) 0;
+	gap: var(--ui-space-4);
+}
+html body .app-shell.app-shell .document-title h1 {
+	font-size: clamp(24px, calc(var(--ui-font-base) * 2), 46px);
+}
+html body .app-shell.app-shell .title-rename { font-size: clamp(22px, calc(var(--ui-font-base) * 1.9), 42px); }
+html body .app-shell.app-shell .document-meta,
+html body .app-shell.app-shell .document-meta p { font-size: var(--ui-font-sm); }
+html body .app-shell.app-shell .path-link { font-size: var(--ui-font-xs); }
+html body .app-shell.app-shell .hint { font-size: var(--ui-font-sm); }
+html body .app-shell.app-shell .processing-body { font-size: var(--ui-font-sm); }
+html body .app-shell.app-shell .recorder-failure-copy { font-size: var(--ui-font-sm); }
+html body .app-shell.app-shell .processing-info summary { font-size: var(--ui-font-sm); }
+html body .app-shell.app-shell .document-tabs button {
+	min-height: var(--ui-control);
+	padding: var(--ui-space-1) var(--ui-space-3);
+	font-size: var(--ui-font-sm);
+}
+
+html body .app-shell main .transcript {
+	padding: var(--ui-space-6) calc(var(--ui-space-6) + var(--ui-space-1))
+		calc(var(--ui-space-6) + var(--ui-space-3));
+}
+html body .app-shell.app-shell .transcript > div:not(.proofread-pane) {
+	max-width: var(--ui-transcript-max);
+	width: 100%;
+}
+
+html body .app-shell.app-shell .transcript .segment {
+	grid-template-columns: clamp(56px, calc(var(--ui-font-base) * 5.25), 104px) minmax(0, 1fr);
+	gap: var(--ui-space-4);
+	padding: var(--ui-space-4) var(--ui-space-3) calc(var(--ui-space-4) + var(--ui-space-1));
+	min-height: calc(var(--ui-control) * 2.8);
+}
+html body .app-shell.app-shell .transcript .segment .seg-play {
+	left: var(--ui-space-3);
+	top: calc(var(--ui-space-6) * 2.5);
+	width: calc(var(--ui-control) * 0.8);
+	height: calc(var(--ui-control) * 0.8);
+}
+html body .app-shell.app-shell .speaker-meta time { font-size: var(--ui-font-sm); }
+html body .app-shell.app-shell .speaker-meta .speaker-name { font-size: var(--ui-font-xs); }
+html body .app-shell.app-shell .transcript .seg-body .seg-text {
+	font-size: var(--ui-font-lg);
+	line-height: 1.8;
+}
+html body .app-shell.app-shell .seg-body textarea {
+	font-size: var(--ui-font-lg);
+	line-height: 1.7;
+	padding: var(--ui-space-2);
+}
+html body .app-shell.app-shell .edit-actions { gap: var(--ui-space-2); margin-top: var(--ui-space-1); }
+html body .app-shell.app-shell .edit-actions :is(button, .ui-btn) {
+	min-height: var(--ui-control-sm);
+	font-size: var(--ui-font-sm);
+	padding: 0 var(--ui-space-3);
+}
+
+html body .app-shell main > footer { padding: var(--ui-space-3) calc(var(--ui-space-6) + var(--ui-space-1)); gap: var(--ui-space-2); }
+html body .app-shell.app-shell footer :is(button, summary) {
+	min-height: var(--ui-control);
+	font-size: var(--ui-font-sm);
+	padding: 0 var(--ui-space-3);
+}
+html body .app-shell.app-shell .compare-launch { padding: var(--ui-space-3) calc(var(--ui-space-6) + var(--ui-space-1)) 0; }
+html body .app-shell.app-shell .compare-launch button { font-size: var(--ui-font-sm); min-height: var(--ui-control-sm); }
+
+/* Floating surfaces anchored to the capture strip follow the token. */
+html body .app-shell.app-shell > .model-banner { top: var(--ui-capture-height); }
+html body .app-shell.app-shell #recording-options-popover { top: calc(var(--ui-capture-height) + var(--ui-space-2)); }
+html body .app-shell.document-open > .sidebar-resizer { top: var(--ui-capture-height); }
+
+/* --------------------------------------------------------------------------
+   History workspace (scoped component styles are overridden by specificity)
+   -------------------------------------------------------------------------- */
+
+html body .app-shell .library-workspace {
+	max-width: 1440px;
+	padding: var(--ui-space-6) calc(var(--ui-space-6) + var(--ui-space-2)) var(--ui-space-6);
+}
+html body .app-shell .library-workspace .section-signal { font-size: var(--ui-font-xs); gap: var(--ui-space-2); }
+html body .app-shell .library-workspace header h1 {
+	font-size: clamp(20px, calc(var(--ui-font-base) * 1.5), 34px);
+	margin: var(--ui-space-2) 0 var(--ui-space-1);
+}
+html body .app-shell .library-workspace header p { font-size: var(--ui-font-sm); }
+html body .app-shell .library-workspace .head-actions { gap: var(--ui-space-3); }
+html body .app-shell .library-workspace .head-total { font-size: var(--ui-font-xs); }
+html body .app-shell .library-workspace header button {
+	min-height: var(--ui-control);
+	padding: 0 var(--ui-space-3);
+	font-size: var(--ui-font-sm);
+}
+html body .app-shell .library-workspace .library-toolbar { gap: var(--ui-space-3); padding: var(--ui-space-2) 0; }
+html body .app-shell .library-workspace .library-filters button {
+	min-height: var(--ui-control-sm);
+	padding: 0 var(--ui-space-2);
+	font-size: var(--ui-font-sm);
+}
+html body .app-shell .library-workspace .library-search {
+	height: var(--ui-control-sm);
+	min-width: calc(var(--ui-font-base) * 13);
+	padding: 0 var(--ui-space-2);
+}
+html body .app-shell .library-workspace .library-search input { font-size: var(--ui-font-sm); }
+html body .app-shell .library-workspace .selection-toolbar {
+	min-height: calc(var(--ui-control) + 6px);
+	gap: var(--ui-space-3);
+	font-size: var(--ui-font-xs);
+}
+html body .app-shell .library-workspace .selection-actions button {
+	min-height: var(--ui-control-sm);
+	font-size: var(--ui-font-xs);
+	padding: 0 var(--ui-space-2);
+}
+html body .app-shell .library-workspace .table-heading,
+html body .app-shell .library-workspace .recording-row {
+	grid-template-columns:
+		calc(var(--ui-font-base) * 1.6) minmax(calc(var(--ui-font-base) * 10), 1fr)
+		calc(var(--ui-font-base) * 4.75) calc(var(--ui-font-base) * 6.75)
+		calc(var(--ui-font-base) * 7) var(--ui-space-4);
+	gap: var(--ui-space-3);
+}
+html body .app-shell .library-workspace .selectable-recording {
+	grid-template-columns: calc(var(--ui-font-base) * 1.6) minmax(0, 1fr);
+}
+@media (max-width: 900px) {
+	html body .app-shell .library-workspace .table-heading,
+	html body .app-shell .library-workspace .recording-row {
+		grid-template-columns:
+			minmax(0, 1fr) calc(var(--ui-font-base) * 4.85) calc(var(--ui-font-base) * 7.15)
+			var(--ui-space-4);
+		gap: var(--ui-space-2);
+	}
+	html body .app-shell .library-workspace .table-heading > :nth-child(1),
+	html body .app-shell .library-workspace .table-heading > :nth-child(4),
+	html body .app-shell .library-workspace .recording-row > :nth-child(1),
+	html body .app-shell .library-workspace .recording-row > :nth-child(4) { display: none; }
+}
+@media (max-width: 700px) {
+	html body .app-shell .library-workspace .table-heading { display: none; }
+	html body .app-shell .library-workspace .recording-row {
+		grid-template-columns: minmax(0, 1fr) calc(var(--ui-font-base) * 6.5) var(--ui-space-4);
+	}
+	html body .app-shell .library-workspace .recording-row > :nth-child(3) { display: none; }
+}
+html body .app-shell .library-workspace .table-heading {
+	font-size: var(--ui-font-xs);
+	padding: var(--ui-space-2) var(--ui-space-3) var(--ui-space-2) calc(var(--ui-space-6) + var(--ui-space-1));
+}
+html body .app-shell .library-workspace .recording-row { padding: var(--ui-space-2) var(--ui-space-3) var(--ui-space-2) 0; }
+html body .app-shell .library-workspace .row-index { font-size: var(--ui-font-xs); }
+html body .app-shell .library-workspace .file-symbol { width: calc(var(--ui-icon) * 1.6); height: calc(var(--ui-icon) * 1.7); }
+html body .app-shell .library-workspace .recording-name strong { font-size: var(--ui-font-sm); }
+html body .app-shell .library-workspace .recording-name small { font-size: var(--ui-font-xs); }
+html body .app-shell .library-workspace .recording-row time,
+html body .app-shell .library-workspace .recording-date { font-size: var(--ui-font-xs); }
+html body .app-shell .library-workspace .recording-status { font-size: var(--ui-font-xs); }
+html body .app-shell .library-workspace .empty-library h2 { font-size: var(--ui-font-lg); }
+html body .app-shell .library-workspace .empty-library p { font-size: var(--ui-font-sm); }
+html body .app-shell .library-workspace footer { font-size: var(--ui-font-xs); }
+
+/* --------------------------------------------------------------------------
+   Compare workspace
+   -------------------------------------------------------------------------- */
+
+html body .app-shell.app-shell .compare-view {
+	padding: var(--ui-space-6) calc(var(--ui-space-6) + var(--ui-space-1));
+	column-gap: var(--ui-space-6);
+	row-gap: var(--ui-space-4);
+}
+html body .app-shell.app-shell .view-head h1 {
+	font-size: clamp(22px, calc(var(--ui-font-base) * 1.65), 40px);
+}
+html body .app-shell.app-shell .view-head p:last-child { font-size: var(--ui-font-sm); }
+html body .app-shell.app-shell .view-head p { font-size: var(--ui-font-sm); }
+html body .app-shell.app-shell .technical-details summary { font-size: var(--ui-font-xs); }
+html body .app-shell.app-shell .compare-picker { font-size: var(--ui-font-sm); max-width: calc(var(--ui-font-base) * 32); }
+html body .app-shell.app-shell .compare-picker select {
+	min-height: var(--ui-control);
+	font-size: var(--ui-font-sm);
+	padding: var(--ui-space-2) var(--ui-space-3);
+}
+html body .app-shell.app-shell .compare-stage,
+html body .app-shell.app-shell .compare-empty { padding: var(--ui-space-3); }
+html body .app-shell.app-shell .compare-empty { font-size: var(--ui-font-sm); }
+html body .app-shell.app-shell .compare-view .model-grid {
+	grid-template-columns: repeat(auto-fit, minmax(calc(var(--ui-font-base) * 10.6), 1fr));
+}
+html body .app-shell.app-shell .outline-menu a,
+html body .app-shell.app-shell .outline-menu time { font-size: var(--ui-font-sm); }
+
+/* --------------------------------------------------------------------------
+   Settings region frame (component internals live in SettingsWorkspace)
+   -------------------------------------------------------------------------- */
+
+html body .settings-region {
+	top: var(--ui-capture-height);
+	left: var(--ui-nav-width);
+}
+
+@media (max-width: 960px) {
+	html body .settings-region { top: var(--ui-capture-height); left: 0; bottom: 64px; }
+}
+
+@media (max-width: 740px) {
+	html body .app-shell.app-shell > .topbar { padding: var(--ui-space-2) var(--ui-space-3); gap: 0; }
+	html body .app-shell.app-shell .document-head { padding: var(--ui-space-4) var(--ui-space-3) 0; }
+	html body .app-shell.app-shell .document-title h1 { font-size: clamp(22px, calc(var(--ui-font-base) * 1.8), 30px); }
+	html body .app-shell main .transcript { padding: var(--ui-space-4) var(--ui-space-2) var(--ui-space-6); }
+	html body .app-shell.app-shell .transcript .segment {
+		grid-template-columns: calc(var(--ui-font-base) * 4.3) minmax(0, 1fr);
+		gap: var(--ui-space-2);
+		padding: var(--ui-space-3) var(--ui-space-1) var(--ui-space-4);
+		min-height: calc(var(--ui-control) * 2.4);
+	}
+	html body .app-shell.app-shell .transcript .segment .seg-play {
+		left: var(--ui-space-1);
+		top: calc(var(--ui-control) * 1.5);
+		width: var(--ui-control-sm);
+		height: var(--ui-control-sm);
+	}
+	html body .app-shell.app-shell .transcript .seg-body .seg-text { font-size: var(--ui-font-base); }
+	html body .app-shell.app-shell .document-tabs button { font-size: var(--ui-font-xs); min-height: var(--ui-control); }
+	html body .app-shell.app-shell .compare-view { padding: var(--ui-space-4) var(--ui-space-3); }
+	html body .app-shell.app-shell .view-head h1 { font-size: clamp(20px, calc(var(--ui-font-base) * 1.6), 28px); }
+	html body .app-shell.app-shell .compare-view .compare-picker { max-width: none; }
+	html body .app-shell.app-shell .compare-view .model-grid { grid-template-columns: minmax(0, 1fr); }
+	html body .app-shell main > footer { padding: var(--ui-space-2) var(--ui-space-3); }
+	html body .app-shell .library-workspace { padding: var(--ui-space-4) var(--ui-space-3); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+	html body .app-shell.app-shell *,
+	html body .app-shell.app-shell *::before,
+	html body .app-shell.app-shell *::after { scroll-behavior: auto; }
+}

@@ -46,10 +46,13 @@
 	import { profileLabel, modelTitle } from '#lib/ui/catalog-copy.js';
 	import AudioPlayer from '#lib/ui/AudioPlayer.svelte';
 	import SettingsWorkspace from '#lib/ui/SettingsWorkspace.svelte';
+	import { applyUiScale, loadUiScale, saveUiScale, type UiScale } from '#lib/ui/ui-scale.ts';
+	import { isCaptureSource, captureSourceLabel, sourceHasMicrophone, sourceHasSystem, sourceUsesApplication, type CaptureSource } from '#lib/ui/capture-sources.ts';
 	import '#lib/ui/workstation.css';
 	import '#lib/ui/shell.css';
 	import '#lib/ui/settings.css';
 	import '#lib/ui/industrial.css';
+	import '#lib/ui/adaptive.css';
 
 	type Status = 'queued' | 'preparing' | 'transcribing' | 'completed' | 'cancelled' | 'failed' | 'interrupted';
 	type Item = { id: string; kind: 'file' | 'live'; source_filename: string; source_path: string; audio_path?: string; created_ms: number; status: Status; error?: string; duration_seconds?: number; model_version?: string; completed_chunks: number; total_chunks?: number };
@@ -91,6 +94,8 @@
 	let dismissedFailureAt = 0;
 	let locale = $state<'ru' | 'en'>('ru');
 	let preferencesReady = $state(false);
+	let uiScale = $state<UiScale>('auto');
+	$effect(() => { if (preferencesReady) applyUiScale(uiScale); });
 	$effect(() => {
 		if (!preferencesReady) return;
 		document.documentElement.lang = locale;
@@ -131,7 +136,7 @@
 	let paused = $state(false);
 	let pausedElapsed = $state(0);
 	type BrowserSource = 'system_and_microphone' | 'system' | 'microphone';
-	type LiveSource = BrowserSource | 'application' | 'application_and_microphone';
+	type LiveSource = CaptureSource;
 	type CaptureApp = {
 		pid: number;
 		started: number;
@@ -163,8 +168,7 @@
 		})
 	);
 	let sourceChosen = false;
-	type HomeSource = 'microphone' | 'system' | 'application' | 'file';
-	let homeSource = $derived<HomeSource>(isApplicationSource(liveSource) ? 'application' : liveSource === 'microphone' ? 'microphone' : 'system');
+	type HomeSource = CaptureSource | 'file';
 	let primaryView = $state<'home' | 'history' | 'compare'>('home');
 	let treeBrowse = $state(false);
 	type RecordShortcut = { enabled: boolean; accelerator: string | null; warning?: string | null };
@@ -204,10 +208,10 @@
 	let appsError = $state('');
 	const lastAppKey = 'gigaam-last-capture-app';
 	let appSource = $derived(isApplicationSource(liveSource));
-	let showMicrophone = $derived(liveSource !== 'system' && liveSource !== 'application');
+	let showMicrophone = $derived(sourceHasMicrophone(liveSource));
 	let captureApp = $derived(captureApps.find((app) => String(app.pid) === captureAppPid));
 	function isApplicationSource(source: LiveSource): source is 'application' | 'application_and_microphone' {
-		return source === 'application' || source === 'application_and_microphone';
+		return sourceUsesApplication(source);
 	}
 	async function refreshCaptureApps(restoreLast = true) {
 		if (appsLoading || recording) return;
@@ -228,7 +232,8 @@
 		} finally { appsLoading = false; }
 	}
 	function chooseSource(value: string) {
-		liveSource = value as LiveSource;
+		if (!isCaptureSource(value) || recording || finalizing || busy || (sourceUsesApplication(value) && !appCaptureSupported)) return;
+		liveSource = value;
 		sourceChosen = true;
 		if (isApplicationSource(liveSource)) void refreshCaptureApps();
 	}
@@ -666,6 +671,7 @@
 	let savedApiModels: string[] = [];
 	let savedTheme = $state<'system' | 'dark' | 'light'>('system');
 	let savedLocale = $state<'ru' | 'en'>('ru');
+	let savedUiScale = $state<UiScale>('auto');
 	let settingsGeneration = 0;
 	function openSettings(section?: string) {
 		if (summarySettingsOpen) {
@@ -679,6 +685,7 @@
 		savedApiModels = [...summaryApiModels];
 		savedTheme = theme;
 		savedLocale = locale;
+		savedUiScale = uiScale;
 		if (section && isSettingsSection(section)) settingsTab = section;
 		summarySettingsOpen = true;
 		asrCatalogError = '';
@@ -692,6 +699,7 @@
 		summaryApiModels = savedApiModels;
 		setTheme(savedTheme);
 		locale = savedLocale;
+		uiScale = savedUiScale;
 		summaryApiKey = '';
 		externalSttApiKey = '';
 		summarySettingsOpen = false;
@@ -717,6 +725,7 @@
 				await invoke('set_phrase_recognition', { enabled: sentenceView });
 				await saveWorkstationPrefs();
 			}
+			saveUiScale(uiScale);
 			summaryApiKey = ''; summarySettingsOpen = false;
 		} catch { error = locale === 'ru' ? 'Не удалось сохранить настройки' : 'Could not save settings'; }
 	}
@@ -1206,7 +1215,7 @@
 		if (source === 'file') { void pickFiles(); return; }
 		if (recording || finalizing) return;
 		chooseSource(source);
-		if (source === 'application') openRecordPanel();
+		if (sourceUsesApplication(source)) openRecordPanel();
 	}
 	async function startHomeCapture() {
 		if (recording || finalizing || busy) return;
@@ -1899,6 +1908,7 @@
 	}
 
 	onMount(() => {
+		uiScale = loadUiScale();
 		try { const saved = localStorage.getItem('voxsten-locale'); if (saved === 'en' || saved === 'ru') locale = saved; } catch { /* Keep default language. */ }
 		preferencesReady = true;
 		try { summaryPrompt = localStorage.getItem('gigaam-summary-prompt') ?? summaryPrompt; } catch { /* Keep default. */ }
@@ -2128,8 +2138,9 @@
 				gpuLabel={browserMode || externalStt.enabled ? (locale === 'ru' ? 'Внешний ASR' : 'Remote ASR') : providerBadgeLabel(gpuStatus)}
 				gpuActive={Boolean(!browserMode && !externalStt.enabled && (gpuStatus?.active_provider?.includes('CUDA') || gpuStatus?.active_provider?.includes('Dml') || (!gpuStatus?.active_provider && deviceConfig.mode !== 'cpu_only' && (gpuStatus?.cuda_available_now || gpuStatus?.directml_available_now))))}
 				elapsedMs={recording ? Math.max(0, paused ? pausedElapsed : uiNow - liveStarted) : finalizing ? pausedElapsed : 0}
-				micLevel={Math.min(1, micLevel * 4)} systemLevel={Math.min(1, systemLevel * 4)} micRms={micLevel} systemRms={systemLevel} {showMicrophone} showSystem={liveSource !== 'microphone'}
-				sourceLabel={appSource ? (captureApp?.name ?? (locale === 'ru' ? 'Приложение' : 'Application')) : liveSource === 'microphone' ? (locale === 'ru' ? 'Микрофон' : 'Microphone') : liveSource === 'system' ? (locale === 'ru' ? 'Система' : 'System') : (locale === 'ru' ? 'Система + микрофон' : 'System + microphone')}
+				micLevel={Math.min(1, micLevel * 4)} systemLevel={Math.min(1, systemLevel * 4)} micRms={micLevel} systemRms={systemLevel} {showMicrophone} showSystem={sourceHasSystem(liveSource) || sourceUsesApplication(liveSource)}
+				sourceLabel={captureSourceLabel(liveSource, locale) + (appSource && captureApp ? ` · ${captureApp.name}` : '')}
+				systemLabel={appSource ? (locale === 'ru' ? 'Приложение' : 'Application') : (locale === 'ru' ? 'Система' : 'System')}
 				ready={browserMode || model.installed} hasSession={Boolean(activeRecordingId)} optionsOpen={recordPanelOpen}
 				onrecord={() => void startHomeCapture()} onpause={() => void togglePause()} onstop={() => void stopRecording()} onopen={() => void openCurrentRecording()} onoptions={recordPanelOpen ? () => closeRecordPanel() : openRecordPanel}/>
 		</div>
@@ -2240,7 +2251,7 @@
 			{/if}
 
 			{#if primaryView === 'home'}
-				<HomeWorkspace {locale} source={homeSource} recording={recording || finalizing} {paused} disabled={busy || (!browserMode && !model.installed) || (homeSource === 'application' && !appCaptureSupported)} appSupported={appCaptureSupported} modelInstalled={model.installed} external={browserMode || externalStt.enabled} recent={items} onsource={openHomeSource} onrecord={() => void startHomeCapture()} oncurrent={() => void openCurrentRecording()} onimport={() => void pickFiles()} onoptions={openRecordPanel} onselect={(id) => void selectItem(id)} onhistory={() => navigatePrimary('history')} onmodels={() => openSettings('recognition')} />
+				<HomeWorkspace {locale} source={liveSource} recording={recording || finalizing} {paused} disabled={busy || (!browserMode && !model.installed) || (appSource && !appCaptureSupported)} appSupported={appCaptureSupported} modelInstalled={model.installed} external={browserMode || externalStt.enabled} recent={items} onsource={openHomeSource} onrecord={() => void startHomeCapture()} oncurrent={() => void openCurrentRecording()} onimport={() => void pickFiles()} onoptions={openRecordPanel} onselect={(id) => void selectItem(id)} onhistory={() => navigatePrimary('history')} onmodels={() => openSettings('recognition')} />
 			{:else if primaryView === 'compare'}
 				<section class="compare-view" aria-label={locale === 'ru' ? 'Сравнение моделей' : 'Model comparison'}>
 					<header class="view-head">
@@ -2488,8 +2499,9 @@
 <div class="settings-region">
 	<SettingsWorkspace
 		bind:locale
+		bind:uiScale
 		bind:tab={settingsTab}
-		dirty={savedSentenceView !== sentenceView || savedTheme !== theme || savedLocale !== locale || JSON.stringify(savedSettings) !== JSON.stringify({ source: summarySource, endpoint: summaryEndpoint, model: summaryModel, ollama: ollamaModel, gguf: ggufPath, temperature: summaryTemp, max_tokens: summaryMaxTokens, timeout_secs: summaryTimeoutSecs }) || JSON.stringify(savedWorkstationPrefs) !== JSON.stringify(wsSettings) || Boolean(summaryApiKey)}
+		dirty={savedSentenceView !== sentenceView || savedTheme !== theme || savedLocale !== locale || savedUiScale !== uiScale || JSON.stringify(savedSettings) !== JSON.stringify({ source: summarySource, endpoint: summaryEndpoint, model: summaryModel, ollama: ollamaModel, gguf: ggufPath, temperature: summaryTemp, max_tokens: summaryMaxTokens, timeout_secs: summaryTimeoutSecs }) || JSON.stringify(savedWorkstationPrefs) !== JSON.stringify(wsSettings) || Boolean(summaryApiKey)}
 		onclose={cancelSettings}
 		oncancel={cancelSettings}
 		onsave={() => void saveSettings()}

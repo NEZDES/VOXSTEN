@@ -2,13 +2,21 @@
 	import type { Snippet } from 'svelte';
 	import { tick } from 'svelte';
 	import Icon from './Icon.svelte';
+	import {
+		CAPTURE_SOURCES,
+		isCaptureSource,
+		sourceHasMicrophone,
+		sourceHasSystem,
+		sourceUsesApplication,
+		type CaptureSource
+	} from './capture-sources.js';
 
 	type Props = {
 		locale: 'ru' | 'en';
 		open: boolean;
 		locked: boolean;
 		source: string;
-		onSource: (v: string) => void;
+		onSource: (v: CaptureSource) => void;
 		microphone: string;
 		microphones: string[];
 		onMicrophone: (v: string) => void;
@@ -62,11 +70,11 @@
 			title: 'Параметры записи',
 			close: 'Закрыть параметры записи',
 			source: 'Тип источника',
-			micSource: 'Микрофон',
-			systemSource: 'Система',
-			bothSource: 'Система + микрофон',
-			appSource: 'Приложение',
-			appMicSource: 'Приложение + микрофон',
+			systemDevice: 'Системный звук',
+			defaultOutput: 'Устройство вывода по умолчанию',
+			systemNote:
+				'Записывается текущий системный выход. Выбор другого устройства вывода пока недоступен.',
+			unavailable: 'недоступно в этой сборке',
 			microphone: 'Микрофон',
 			defaultMicrophone: 'Микрофон по умолчанию',
 			gain: 'Усиление микрофона',
@@ -86,11 +94,11 @@
 			title: 'Recording options',
 			close: 'Close recording options',
 			source: 'Source',
-			micSource: 'Microphone',
-			systemSource: 'System',
-			bothSource: 'System + microphone',
-			appSource: 'Application',
-			appMicSource: 'Application + microphone',
+			systemDevice: 'System audio',
+			defaultOutput: 'Default output device',
+			systemNote:
+				'Records the current system output. Choosing another output device is not available yet.',
+			unavailable: 'unavailable in this build',
 			microphone: 'Microphone',
 			defaultMicrophone: 'Default microphone',
 			gain: 'Microphone gain',
@@ -107,8 +115,9 @@
 	} as const;
 
 	let t = $derived(copy[locale]);
-	let showMicrophone = $derived(source !== 'system' && source !== 'application');
-	let showAppPicker = $derived(source === 'application' || source === 'application_and_microphone');
+	let showMicrophone = $derived(isCaptureSource(source) && sourceHasMicrophone(source));
+	let showSystem = $derived(isCaptureSource(source) && sourceHasSystem(source));
+	let showAppPicker = $derived(isCaptureSource(source) && sourceUsesApplication(source));
 	let visibleApps = $derived(
 		application && !apps.some((app) => app.value === application)
 			? [...apps, { value: application, label: application }]
@@ -254,17 +263,29 @@
 					aria-label={t.source}
 					value={source}
 					disabled={locked}
-					onchange={(event) => onSource(event.currentTarget.value)}
+					onchange={(event) => {
+						const next = event.currentTarget.value;
+						if (isCaptureSource(next)) onSource(next);
+					}}
 				>
-					<option value="system_and_microphone">{t.bothSource}</option>
-					<option value="system">{t.systemSource}</option>
-					<option value="microphone">{t.micSource}</option>
-					{#if appSupported}
-						<option value="application">{t.appSource}</option>
-						<option value="application_and_microphone">{t.appMicSource}</option>
-					{/if}
+					{#each CAPTURE_SOURCES as option (option.id)}
+						<option value={option.id} disabled={!appSupported && option.usesApplication}>
+							{option.label[locale]}{!appSupported && option.usesApplication ? ` — ${t.unavailable}` : ''}
+						</option>
+					{/each}
 				</select>
 			</label>
+
+			{#if showSystem}
+				<div class="system-box" role="note" aria-label={t.systemDevice}>
+					<div class="system-readout">
+						<Icon name="speaker" size={15} />
+						<span>{t.systemDevice}</span>
+						<strong>{t.defaultOutput}</strong>
+					</div>
+					<p class="hint">{t.systemNote}</p>
+				</div>
+			{/if}
 
 			{#if showAppPicker}
 				<div class="app-box">
@@ -388,12 +409,12 @@
 	/* Compact control panel: same graphite chassis + dark display language as the instrument. */
 	.options-popover {
 		position: absolute;
-		right: 16px;
-		top: 70px;
+		right: var(--ui-space-4, 1rem);
+		top: clamp(4rem, 7vh, 4.5rem);
 		z-index: 60;
 		box-sizing: border-box;
-		width: min(360px, calc(100vw - 32px));
-		max-height: min(70vh, 560px);
+		width: min(24rem, calc(100vw - var(--ui-space-4, 1rem) * 2));
+		max-height: min(70vh, 35rem);
 		overflow: auto;
 		background: var(--surface-2);
 		border: 1px solid var(--border);
@@ -404,8 +425,8 @@
 	.options-popover :global(.recording-connection) {
 		display: flex;
 		flex-direction: column;
-		gap: 5px;
-		font: 600 10px/1.2 var(--mono);
+		gap: var(--ui-space-1, .3125rem);
+		font: 600 var(--ui-font-xs, .625rem)/1.2 var(--mono);
 		letter-spacing: .04em;
 		color: var(--muted);
 		text-transform: uppercase;
@@ -413,13 +434,13 @@
 	.options-popover :global(.recording-connection input) {
 		width: 100%;
 		box-sizing: border-box;
-		min-height: var(--control-sm);
-		padding: 6px 9px;
+		min-height: var(--ui-control, var(--control-sm, 1.875rem));
+		padding: var(--ui-space-2, .375rem) var(--ui-space-2, .5625rem);
 		background: var(--display-bg);
 		border: 1px solid var(--display-border);
 		border-radius: var(--radius-sm);
 		color: var(--display-text);
-		font: 500 11px/1.3 var(--mono);
+		font: 500 var(--ui-font-sm, .6875rem)/1.3 var(--mono);
 		letter-spacing: normal;
 		text-transform: none;
 	}
@@ -433,26 +454,26 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 10px;
-		padding: 10px 12px;
+		gap: var(--ui-space-2, .625rem);
+		padding: var(--ui-space-2, .625rem) var(--ui-space-3, .75rem);
 		background: var(--surface);
 		border-bottom: 1px solid var(--border);
 		box-shadow: inset 0 1px 0 rgb(255 255 255 / 3%);
 	}
 	.popover-head h2 {
 		margin: 0;
-		font: 600 11px/1.2 var(--mono);
+		font: 600 var(--ui-font-sm, .6875rem)/1.2 var(--mono);
 		letter-spacing: .11em;
 		text-transform: uppercase;
 		color: var(--text);
 	}
-	.popover-head h2::before { content: '▍'; margin-right: 7px; color: var(--accent-bright); }
+	.popover-head h2::before { content: '▍'; margin-right: var(--ui-space-1, .4375rem); color: var(--accent-bright); }
 	.close-btn {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		width: 28px;
-		height: 28px;
+		width: calc(var(--ui-space-6, 1.5rem) + .25rem);
+		height: calc(var(--ui-space-6, 1.5rem) + .25rem);
 		padding: 0;
 		border: 1px solid var(--border);
 		border-radius: var(--radius-sm);
@@ -460,18 +481,19 @@
 		color: var(--muted);
 		cursor: pointer;
 	}
+	.close-btn :global(svg) { width: var(--ui-icon, 1rem); height: var(--ui-icon, 1rem); }
 	.close-btn:hover { color: var(--text); background: var(--surface-3); }
 
-	.form { display: flex; flex-direction: column; gap: 10px; padding: 12px; }
-	.field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+	.form { display: flex; flex-direction: column; gap: var(--ui-space-2, .625rem); padding: var(--ui-space-3, .75rem); }
+	.field { display: flex; flex-direction: column; gap: var(--ui-space-1, .3125rem); min-width: 0; }
 	.field > span:first-child {
-		font: 600 9px/1.2 var(--mono);
+		font: 600 var(--ui-font-xs, .5625rem)/1.2 var(--mono);
 		letter-spacing: .12em;
 		text-transform: uppercase;
 		color: var(--muted-2);
 	}
 	.field select, .search-box, .gain-row {
-		min-height: var(--control-sm);
+		min-height: var(--ui-control, var(--control-sm, 1.875rem));
 		box-sizing: border-box;
 		background: var(--display-bg);
 		border: 1px solid var(--display-border);
@@ -480,13 +502,13 @@
 	.field select {
 		width: 100%;
 		min-width: 0;
-		padding: 6px 30px 6px 9px;
+		padding: var(--ui-space-2, .375rem) var(--ui-space-6, 1.875rem) var(--ui-space-2, .375rem) var(--ui-space-2, .5625rem);
 		color: var(--display-text);
-		font: 500 11.5px/1.3 var(--sans);
+		font: 500 var(--ui-font-sm, .71875rem)/1.3 var(--sans);
 		appearance: none;
 		background-image: var(--select-chevron);
 		background-repeat: no-repeat;
-		background-position: right 9px center;
+		background-position: right var(--ui-space-2, .5625rem) center;
 	}
 	.field select:focus, .search-box:focus-within { outline: 2px solid var(--accent-bright); outline-offset: 1px; }
 	.field select:disabled, .search-box input:disabled, .gain-row input:disabled { opacity: .45; cursor: not-allowed; }
@@ -494,22 +516,43 @@
 	.app-box {
 		display: flex;
 		flex-direction: column;
-		gap: 8px;
-		padding: 9px;
+		gap: var(--ui-space-2, .5rem);
+		padding: var(--ui-space-2, .5625rem);
 		background: var(--surface);
 		border: 1px solid var(--border);
 		border-radius: var(--radius-sm);
 	}
-	.app-tools { display: flex; align-items: stretch; gap: 6px; }
+	.system-box {
+		display: flex;
+		flex-direction: column;
+		gap: var(--ui-space-1, .3125rem);
+		padding: var(--ui-space-2, .5625rem);
+		background: var(--surface);
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
+	}
+	.system-readout {
+		display: flex;
+		align-items: center;
+		gap: var(--ui-space-2, .5rem);
+		min-width: 0;
+		color: var(--display-text);
+		font: 500 var(--ui-font-sm, .75rem)/1.3 var(--sans);
+	}
+	.system-readout :global(svg) { flex: none; width: var(--ui-icon, .9375rem); height: var(--ui-icon, .9375rem); color: var(--accent-bright); }
+	.system-readout span { flex: none; color: var(--display-muted); }
+	.system-readout strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+	.app-tools { display: flex; align-items: stretch; gap: var(--ui-space-1, .375rem); }
 	.search-box {
 		flex: 1 1 auto;
 		min-width: 0;
 		display: flex;
 		align-items: center;
-		gap: 7px;
-		padding: 0 9px;
+		gap: var(--ui-space-1, .4375rem);
+		padding: 0 var(--ui-space-2, .5625rem);
 		color: var(--display-muted);
 	}
+	.search-box :global(svg) { flex: none; width: var(--ui-icon, .9375rem); height: var(--ui-icon, .9375rem); }
 	.search-box input {
 		flex: 1 1 auto;
 		min-width: 0;
@@ -517,13 +560,13 @@
 		outline: 0;
 		background: transparent;
 		color: var(--display-text);
-		font: 500 11px/1.3 var(--sans);
+		font: 500 var(--ui-font-sm, .6875rem)/1.3 var(--sans);
 	}
 	.search-box input::placeholder { color: var(--display-muted); }
 	.app-field { margin: 0; }
 	.icon-btn {
 		flex: 0 0 auto;
-		width: var(--control-sm);
+		width: var(--ui-control, var(--control-sm, 1.875rem));
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
@@ -534,32 +577,33 @@
 		color: var(--muted);
 		cursor: pointer;
 	}
+	.icon-btn :global(svg) { width: var(--ui-icon, .9375rem); height: var(--ui-icon, .9375rem); }
 	.icon-btn:hover:not(:disabled) { color: var(--text); border-color: var(--accent-border); }
-	.check { display: flex; align-items: center; gap: 8px; color: var(--muted); font: 500 10.5px/1.3 var(--sans); cursor: pointer; }
+	.check { display: flex; align-items: center; gap: var(--ui-space-2, .5rem); color: var(--muted); font: 500 var(--ui-font-xs, .65625rem)/1.3 var(--sans); cursor: pointer; }
 	.check input { accent-color: var(--accent); }
-	.hint { margin: 0; color: var(--muted-2); font: 400 10px/1.45 var(--sans); }
+	.hint { margin: 0; color: var(--muted-2); font: 400 var(--ui-font-xs, .625rem)/1.45 var(--sans); }
 
 	.gain-row {
 		display: flex;
 		align-items: center;
-		gap: 9px;
-		padding: 0 10px;
+		gap: var(--ui-space-1, .5625rem);
+		padding: 0 var(--ui-space-2, .625rem);
 	}
 	.gain-row input { flex: 1 1 auto; min-width: 0; accent-color: var(--accent); }
-	.gain-row b { flex: none; min-width: 40px; text-align: right; color: var(--display-text); font: 600 11px/1 var(--mono); font-variant-numeric: tabular-nums; }
+	.gain-row b { flex: none; min-width: 2.5rem; text-align: right; color: var(--display-text); font: 600 var(--ui-font-sm, .6875rem)/1 var(--mono); font-variant-numeric: tabular-nums; }
 
 	.custom {
 		display: flex;
 		flex-direction: column;
-		gap: 8px;
-		padding-top: 10px;
+		gap: var(--ui-space-2, .5rem);
+		padding-top: var(--ui-space-2, .625rem);
 		border-top: 1px solid var(--border);
 	}
 
 	.options-popover :is(button, select, input):focus-visible { outline: 2px solid var(--accent-bright); outline-offset: 2px; }
 
 	@media(max-width: 740px) {
-		.options-popover { right: 8px; left: 8px; width: auto; max-height: min(62vh, 480px); }
-		.form { gap: 9px; padding: 10px; }
+		.options-popover { right: var(--ui-space-2, .5rem); left: var(--ui-space-2, .5rem); width: auto; max-height: min(62vh, 30rem); }
+		.form { gap: var(--ui-space-2, .5625rem); padding: var(--ui-space-2, .625rem); }
 	}
 </style>

@@ -592,7 +592,7 @@ export async function installReforgedMock(page: Page, options: MockOptions = {})
 						case 'record_shortcut_set':
 							return { enabled: Boolean(args.enabled), accelerator: args.accelerator ?? null };
 						case 'list_capture_apps':
-							return [];
+							return [{ pid: 421, started: 77, exe: 'C:/Fixture/meeting.exe', name: 'Meeting (preview fixture)', window_title: 'Synthetic capture source', has_window: true, audio_active: true, is_system: false }];
 						case 'list_microphones':
 							return ['Microphone (USB Audio)', 'Default microphone'];
 						case 'legacy_import_status':

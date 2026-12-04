@@ -926,6 +926,27 @@ describe('GigaAM page', () => {
 		})));
 	});
 
+	it('keeps both mixed capture modes identical across Home, options and transport', async () => {
+		mockBackend({ installed: true });
+		const backend = invoke.getMockImplementation()!;
+		invoke.mockImplementation((command: string, ...args: unknown[]) => command === 'supports_application_capture' ? Promise.resolve(true) : backend(command, ...args));
+		render(Page);
+		const home = within(await screen.findByRole('region', { name: 'Запись и импорт' }));
+		const appMixed = await home.findByRole('button', { name: /^Приложение \+ микрофон$/ });
+		await waitFor(() => expect(appMixed).toBeEnabled());
+		await fireEvent.click(home.getByRole('button', { name: /^Система \+ микрофон$/ }));
+		expect(home.getByRole('button', { name: /^Система \+ микрофон$/ })).toHaveAttribute('aria-pressed', 'true');
+		await openCaptureOptions();
+		expect(screen.getByRole('combobox', { name: 'Тип источника' })).toHaveValue('system_and_microphone');
+		expect(within(screen.getByTestId('capture-bar')).getAllByRole('meter')).toHaveLength(2);
+		await fireEvent.change(screen.getByRole('combobox', { name: 'Тип источника' }), { target: { value: 'application_and_microphone' } });
+		expect(appMixed).toHaveAttribute('aria-pressed', 'true');
+		expect(screen.getByRole('combobox', { name: /^Приложение$/ })).toBeInTheDocument();
+		expect(screen.getByRole('combobox', { name: /^Микрофон$/ })).toBeInTheDocument();
+		expect(within(screen.getByTestId('capture-bar')).getAllByRole('meter')).toHaveLength(2);
+		expect(screen.getByTestId('capture-bar')).toHaveTextContent('Приложение + микрофон');
+	});
+
 	it('passes explicitly selected Ogg format to native recording', async () => {
 		mockBackend({ installed: true });
 		render(Page);
