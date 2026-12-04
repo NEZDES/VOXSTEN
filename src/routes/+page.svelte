@@ -43,12 +43,13 @@
 	import HistoryWorkspace from '#lib/ui/HistoryWorkspace.svelte';
 	import ErrorNotice from '#lib/ui/ErrorNotice.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
-	import { profileLabel } from '#lib/ui/catalog-copy.js';
+	import { profileLabel, modelTitle } from '#lib/ui/catalog-copy.js';
 	import AudioPlayer from '#lib/ui/AudioPlayer.svelte';
 	import SettingsWorkspace from '#lib/ui/SettingsWorkspace.svelte';
 	import '#lib/ui/workstation.css';
 	import '#lib/ui/shell.css';
 	import '#lib/ui/settings.css';
+	import '#lib/ui/industrial.css';
 
 	type Status = 'queued' | 'preparing' | 'transcribing' | 'completed' | 'cancelled' | 'failed' | 'interrupted';
 	type Item = { id: string; kind: 'file' | 'live'; source_filename: string; source_path: string; audio_path?: string; created_ms: number; status: Status; error?: string; duration_seconds?: number; model_version?: string; completed_chunks: number; total_chunks?: number };
@@ -283,6 +284,14 @@
 		installed: boolean;
 	};
 	let asrCatalog = $state<{ selected: string; variants: AsrVariant[] } | null>(null);
+	let selectedCaptureModelLabel = $derived.by(() => {
+		const catalog = asrCatalog;
+		if (!catalog?.selected) return locale === 'ru' ? 'Модель не выбрана' : 'No model selected';
+		const variant = catalog.variants.find((candidate) => candidate.id === catalog.selected);
+		return modelTitle(catalog.selected, locale, variant?.display_name || catalog.selected)
+			.replace(/^(Стандарт|Полная точность|Компактная|Расширенная|Standard|Full precision|Compact|Large) · /, '')
+			.replace(/\((INT8|FP32)\)$/, '· $1');
+	});
 	let asrCatalogLoading = $state(false);
 	let asrCatalogError = $state('');
 	let asrAction = $state('');
@@ -474,6 +483,7 @@
 	}
 	async function refreshWorkstationState() {
 		if (browserMode) return;
+		void refreshAsrCatalog();
 		void invoke<GpuStatusReport>('gpu_status').then((v) => { if (v) gpuStatus = v; }).catch((cause) => { cudaError = String(cause); });
 		void invoke<DeviceConfig>('get_device_config').then((v) => { if (v) deviceConfig = v; }).catch(() => {});
 		void invoke<WorkstationProfile[]>('list_profiles').then((v) => { if (Array.isArray(v)) profiles = v; }).catch(() => {});
@@ -2114,8 +2124,11 @@
 
 		<div class="topbar-center">
 			<CaptureBar {locale} {recording} {paused} {finalizing} {busy}
+				modelLabel={browserMode ? (locale === 'ru' ? 'Распознавание на сервере' : 'Server recognition') : externalStt.enabled ? externalStt.model : selectedCaptureModelLabel}
+				gpuLabel={browserMode || externalStt.enabled ? (locale === 'ru' ? 'Внешний ASR' : 'Remote ASR') : providerBadgeLabel(gpuStatus)}
+				gpuActive={Boolean(!browserMode && !externalStt.enabled && (gpuStatus?.active_provider?.includes('CUDA') || gpuStatus?.active_provider?.includes('Dml') || (!gpuStatus?.active_provider && deviceConfig.mode !== 'cpu_only' && (gpuStatus?.cuda_available_now || gpuStatus?.directml_available_now))))}
 				elapsedMs={recording ? Math.max(0, paused ? pausedElapsed : uiNow - liveStarted) : finalizing ? pausedElapsed : 0}
-				micLevel={Math.min(1, micLevel * 4)} systemLevel={Math.min(1, systemLevel * 4)} {showMicrophone} showSystem={liveSource !== 'microphone'}
+				micLevel={Math.min(1, micLevel * 4)} systemLevel={Math.min(1, systemLevel * 4)} micRms={micLevel} systemRms={systemLevel} {showMicrophone} showSystem={liveSource !== 'microphone'}
 				sourceLabel={appSource ? (captureApp?.name ?? (locale === 'ru' ? 'Приложение' : 'Application')) : liveSource === 'microphone' ? (locale === 'ru' ? 'Микрофон' : 'Microphone') : liveSource === 'system' ? (locale === 'ru' ? 'Система' : 'System') : (locale === 'ru' ? 'Система + микрофон' : 'System + microphone')}
 				ready={browserMode || model.installed} hasSession={Boolean(activeRecordingId)} optionsOpen={recordPanelOpen}
 				onrecord={() => void startHomeCapture()} onpause={() => void togglePause()} onstop={() => void stopRecording()} onopen={() => void openCurrentRecording()} onoptions={recordPanelOpen ? () => closeRecordPanel() : openRecordPanel}/>
@@ -2233,7 +2246,7 @@
 					<header class="view-head">
 						<p class="eyebrow">{locale === 'ru' ? 'СРАВНЕНИЕ' : 'COMPARE'}</p>
 						<h1>{locale === 'ru' ? 'Сравнение моделей' : 'Model comparison'}</h1>
-						<p>{locale === 'ru' ? 'Один и тот же звук, несколько движков. Сначала текст; время и технические метрики — вторичны.' : 'The same audio through several engines. Text comes first; timings and technical metrics are secondary.'}</p>
+						<p>{locale === 'ru' ? 'Один источник. Несколько моделей. Исходная расшифровка сохранена.' : 'One source. Multiple models. Original transcript preserved.'}</p>
 					</header>
 					<label class="compare-picker">{locale === 'ru' ? 'Запись для сравнения' : 'Recording to compare'}
 						<select aria-label={locale === 'ru' ? 'Запись для сравнения' : 'Recording to compare'} value={compareId} onchange={chooseCompareRecording}>

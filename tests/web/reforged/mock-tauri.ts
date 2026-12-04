@@ -327,6 +327,7 @@ export async function installReforgedMock(page: Page, options: MockOptions = {})
 			const live = {
 				started: false,
 				stopping: false,
+				paused: false,
 				failure: null as string | null,
 				stopCalls: 0,
 				startedMs: 0,
@@ -500,12 +501,16 @@ export async function installReforgedMock(page: Page, options: MockOptions = {})
 						case 'start_live': {
 							live.started = true;
 							live.stopping = false;
+							live.paused = false;
 							live.failure = null;
 							live.startedMs = Date.now();
 							return { started_ms: live.startedMs };
 						}
 						case 'pause_live':
+							live.paused = true;
+							return null;
 						case 'resume_live':
+							live.paused = false;
 							return null;
 						case 'stop_live':
 							live.stopCalls += 1;
@@ -525,7 +530,7 @@ export async function installReforgedMock(page: Page, options: MockOptions = {})
 								microphone_level: 0.25,
 								system_level: 0.1,
 								model_ready: true,
-								paused: false,
+								paused: live.paused,
 								error: failure ?? undefined,
 								microphone_capture_state: failure ? 'failed' : 'active',
 								system_capture_state: 'active'

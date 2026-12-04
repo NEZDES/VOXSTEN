@@ -5,7 +5,7 @@
    Layout: a full-workspace region beside the app rail, never a modal overlay. */
 .settings-region {
 	position: fixed;
-	top: 54px;
+	top: var(--capture-height);
 	right: 0;
 	bottom: 0;
 	left: var(--nav-width, 208px);
@@ -20,16 +20,16 @@
 	left: 0;
 	z-index: auto;
 }
-/* Editorial headings: Georgia serif for the workspace title and card titles. */
+/* Instrument panel headings; serif is reserved for transcript content. */
 .settings-region h2 {
-	font-family: var(--serif);
+	font-family: var(--sans);
 	font-size: 26px;
 	font-weight: 600;
 	letter-spacing: -0.015em;
 }
 .settings-region .card-head h3,
 .settings-region h3 {
-	font-family: var(--serif);
+	font-family: var(--sans);
 	font-size: 17px;
 	font-weight: 600;
 	letter-spacing: -0.01em;
@@ -42,7 +42,7 @@
 }
 @media (max-width: 960px) {
 	.settings-region {
-		top: 0;
+		top: var(--capture-height);
 		left: 0;
 		bottom: 64px;
 	}

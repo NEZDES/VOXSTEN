@@ -10,7 +10,7 @@
 
 <style>
 	details { position:relative; }
-	summary { list-style:none; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:8px; min-height:40px; box-sizing:border-box; padding:7px 12px; border:1px solid var(--border); border-radius:6px; background:var(--surface-2); color:var(--text); font-family:var(--sans); font-size:13px; font-weight:500; line-height:18px; transition:background 120ms,border-color 120ms; }
+	summary { list-style:none; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:8px; min-height:var(--control); box-sizing:border-box; padding:7px 12px; border:1px solid var(--border); border-radius:var(--radius-sm); background:var(--surface-3); color:var(--text); font-family:var(--sans); font-size:13px; font-weight:600; line-height:18px; box-shadow:inset 0 1px 0 var(--hairline); transition:background 120ms,border-color 120ms; }
 	summary::-webkit-details-marker { display:none; }
 	.header summary { width:38px; padding:0; font-size:18px; }
 	summary:hover:not([aria-disabled="true"]) { background:var(--surface-3);border-color:var(--muted); }
@@ -25,7 +25,7 @@
 	.header summary { line-height:1; }
 	.select summary[aria-disabled="true"] { opacity:.55; cursor:not-allowed; }
 	.select .menu { top:calc(100% + 4px); bottom:auto; right:0; min-width:100%; box-sizing:border-box; max-height:240px; overflow:auto; }
-	.menu { position:absolute; z-index:50; bottom:calc(100% + 6px); left:0; min-width:210px; max-width:min(360px,calc(100vw - 36px)); display:flex; flex-direction:column; gap:3px; padding:5px; background:var(--surface); border:1px solid var(--border); border-radius:8px; box-shadow:0 10px 24px #0003; }
+	.menu { position:absolute; z-index:50; bottom:calc(100% + 6px); left:0; min-width:210px; max-width:min(360px,calc(100vw - 36px)); max-height:min(360px,60dvh); overflow:auto; display:flex; flex-direction:column; gap:2px; padding:4px; background:var(--surface); border:1px solid var(--border); border-radius:var(--radius-md); box-shadow:var(--shadow-pop); }
 	.header .menu { top:calc(100% + 6px); bottom:auto; left:auto; right:0; min-width:160px; }
 	.menu :global(button) { display:block; width:100%; min-height:38px; height:auto; padding:8px 10px; border:0 !important; border-radius:5px; background:transparent; color:var(--text); text-align:left; font-family:var(--sans); font-size:13px; font-weight:500; line-height:18px; cursor:pointer; white-space:normal; }
 	.menu :global(button:hover), .menu :global(button:focus-visible) { background:var(--accent-soft); }

@@ -32,10 +32,11 @@ describe('CaptureBar', () => {
 		const bar = screen.getByTestId('capture-bar');
 		expect(bar).toHaveAttribute('data-state', 'idle');
 		expect(screen.getByRole('region', { name: 'Панель записи' })).toBe(bar);
-		expect(screen.getByRole('status')).toHaveTextContent('Готово к записи');
+		expect(screen.getByRole('status')).toHaveTextContent('Ожидание');
 		expect(screen.getByText('Система + микрофон')).toBeInTheDocument();
 		expect(screen.getByRole('button', { name: 'Записать' })).toBeEnabled();
-		expect(screen.queryAllByRole('meter')).toHaveLength(0);
+		expect(screen.getAllByRole('meter')).toHaveLength(2);
+		for (const meter of screen.getAllByRole('meter')) expect(meter).toHaveAttribute('aria-valuenow', '-60');
 	});
 
 	it('recording: timer, labelled track levels and transport actions', () => {
@@ -45,17 +46,19 @@ describe('CaptureBar', () => {
 			elapsedMs: 65_000,
 			micLevel: 0.42,
 			systemLevel: 0.8,
+			micRms: 0.1,
+			systemRms: 0.5,
 			hasSession: true
 		});
 		expect(screen.getByTestId('capture-bar')).toHaveAttribute('data-state', 'recording');
-		expect(screen.getByText('01:05')).toBeInTheDocument();
+		expect(screen.getByText('00:01:05')).toBeInTheDocument();
 		expect(screen.getByRole('meter', { name: 'Уровень микрофона' })).toHaveAttribute(
 			'aria-valuenow',
-			'42'
+			String(Math.round(20 * Math.log10(0.1)))
 		);
 		expect(screen.getByRole('meter', { name: 'Уровень системы' })).toHaveAttribute(
 			'aria-valuenow',
-			'80'
+			String(Math.round(20 * Math.log10(0.5)))
 		);
 		expect(screen.getByRole('button', { name: 'Пауза' })).toBeEnabled();
 		expect(screen.getByRole('button', { name: 'Остановить запись' })).toBeEnabled();
@@ -67,7 +70,8 @@ describe('CaptureBar', () => {
 		render(CaptureBar, { ...base, recording: true, paused: true, elapsedMs: 12_000 });
 		expect(screen.getByTestId('capture-bar')).toHaveAttribute('data-state', 'paused');
 		expect(screen.getByRole('status')).toHaveTextContent('Пауза');
-		expect(screen.getByText('00:12')).toBeInTheDocument();
+		expect(screen.getByText('00:00:12')).toBeInTheDocument();
+		for (const meter of screen.getAllByRole('meter')) expect(meter).toHaveAttribute('aria-valuenow', '-60');
 		expect(screen.getByRole('button', { name: 'Продолжить' })).toBeEnabled();
 		expect(screen.queryByRole('button', { name: 'Пауза' })).not.toBeInTheDocument();
 	});
@@ -86,6 +90,12 @@ describe('CaptureBar', () => {
 		expect(screen.getByRole('button', { name: 'Pause' })).toBeDisabled();
 		expect(screen.getByRole('button', { name: 'Stop recording' })).toBeDisabled();
 		expect(screen.getByRole('button', { name: 'Recording options' })).toBeDisabled();
+	});
+
+	it('keeps real model and provider labels on the instrument', () => {
+		render(CaptureBar, { ...base, modelLabel: 'GigaAM v3 · INT8', gpuLabel: 'CUDA · RTX', gpuActive: true });
+		expect(screen.getByText('GigaAM v3 · INT8')).toBeInTheDocument();
+		expect(screen.getByText('CUDA · RTX')).toBeInTheDocument();
 	});
 
 	it('options trigger exposes popover wiring and delegates clicks', async () => {

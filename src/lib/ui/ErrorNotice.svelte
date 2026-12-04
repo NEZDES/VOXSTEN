@@ -10,5 +10,5 @@
 </div>
 
 <style>
-.error-notice{min-width:0;max-width:100%;font-size:13px;overflow-wrap:anywhere}.error-notice>span{display:block}.technical-details{margin-top:5px;font-size:12px}.technical-details summary{cursor:pointer;color:var(--muted);background:none}.technical-details pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;text-align:left;font:11px/1.5 var(--mono);color:var(--text);padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2)}
+.error-notice{min-width:0;max-width:100%;font-size:13px;overflow-wrap:anywhere}.error-notice>span{display:block;font-weight:600}.technical-details{margin-top:8px;font-size:12px}.technical-details summary{cursor:pointer;color:var(--muted);background:none;min-height:28px}.technical-details pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;text-align:left;font:11px/1.6 var(--mono);color:var(--display-text);padding:12px;border:1px solid var(--display-border);border-radius:var(--radius-sm);background:var(--display-bg)}
 </style>

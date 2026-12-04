@@ -97,7 +97,7 @@ describe('GigaAM page', () => {
 		});
 		render(Page);
 		await openSettingsTab('Модели распознавания');
-		const modelCard = (await screen.findByText('ID · v3_e2e_rnnt · FP32')).closest<HTMLElement>('.variant-row')!;
+		const modelCard = (await screen.findByText('v3_e2e_rnnt', { selector: 'code.tech' })).closest<HTMLElement>('.module')!;
 		await fireEvent.click(within(modelCard).getByRole('button', { name: /^Выбрать/ }));
 		await waitFor(() => expect(invoke).toHaveBeenCalledWith('install_asr_sidecar'));
 		expect(invoke).toHaveBeenCalledWith('select_asr_model', { variant: 'v3_e2e_rnnt' });
@@ -207,12 +207,16 @@ describe('GigaAM page', () => {
 		});
 		render(Page);
 		await openSettingsTab('Модели распознавания');
-		expect(await screen.findByText('Для повседневных русских записей.')).toHaveClass('variant-purpose');
-		expect(screen.getByText('Для сравнения на той же записи.')).toHaveClass('variant-purpose');
-		expect(screen.getByText('227 МБ на диске · ~450 МБ VRAM · оценка')).toBeInTheDocument();
-		expect(screen.getByText('888 МБ на диске · ~1,4 ГБ VRAM · оценка')).toBeInTheDocument();
-		expect(screen.getByText('ID · v3_e2e_ctc.int8 · INT8')).toBeInTheDocument();
-		expect(screen.getByText('ID · v3_e2e_ctc.fp32 · FP32')).toBeInTheDocument();
+		expect(await screen.findByText('Для повседневных русских записей.')).toHaveClass('module-purpose');
+		expect(screen.getByText('Для сравнения на той же записи.')).toHaveClass('module-purpose');
+		const compact = within(screen.getByText('v3_e2e_ctc.int8', { selector: 'code.tech' }).closest<HTMLElement>('.module')!);
+		const full = within(screen.getByText('v3_e2e_ctc.fp32', { selector: 'code.tech' }).closest<HTMLElement>('.module')!);
+		expect(compact.getByText('227 МБ')).toBeInTheDocument();
+		expect(compact.getByText('~450 МБ')).toBeInTheDocument();
+		expect(full.getByText('888 МБ')).toBeInTheDocument();
+		expect(full.getByText('~1,4 ГБ')).toBeInTheDocument();
+		expect(compact.getByText('VRAM · оценка')).toBeInTheDocument();
+		expect(full.getByText('VRAM · оценка')).toBeInTheDocument();
 		expect(screen.queryByText('Максимум точности (FP32)')).not.toBeInTheDocument();
 	});
 	it('runs both installed models for a selected history item and shows the saved comparison', async () => {
@@ -1177,9 +1181,9 @@ describe('GigaAM page', () => {
 		expect(within(nav).getByRole('button', { name: 'История' })).toBeInTheDocument();
 		expect(within(nav).getByRole('button', { name: 'Сравнение' })).toBeInTheDocument();
 		expect(screen.getByRole('button', { name: 'Настройки' })).toBeInTheDocument();
-		expect(screen.getByRole('heading', { name: /У разговора\s+есть продолжение\./ })).toBeInTheDocument();
+		expect(screen.getByRole('heading', { name: 'Запись и импорт' })).toBeInTheDocument();
 		expect(screen.getAllByText('VØXSTEN').length).toBeGreaterThan(0);
-		expect(screen.getByText('Sound into substance.')).toBeInTheDocument();
+		expect(screen.getByRole('region', { name: 'Запись и импорт' })).toBeInTheDocument();
 		expect(screen.queryByText(/VØXTRACE/)).toBeNull();
 		const capture = screen.getByRole('region', { name: 'Запись и импорт' });
 		expect(within(capture).getByRole('button', { name: /^Микрофон/ })).toBeInTheDocument();
@@ -1192,9 +1196,10 @@ describe('GigaAM page', () => {
 		render(Page);
 		await openSettings();
 		await fireEvent.click(screen.getByRole('button', { name: 'Данные и о программе' }));
-		const about = screen.getByText('VØXSTEN by NZDS/SOFTWARE');
+		const about = screen.getByRole('heading', { name: /^VØXSTEN$/ });
 		expect(about).toBeInTheDocument();
 		const card = within(about.closest('section')!);
+		expect(card.getByText('by NZDS/SOFTWARE')).toBeInTheDocument();
 		expect(card.getByText(/Издатель: NZDS\/SOFTWARE/)).toBeInTheDocument();
 		expect(card.getByText('Sound into substance.')).toBeInTheDocument();
 		expect(screen.getByText(/Independent fork of GigaAM Desktop, originally developed by kwexz/)).toBeInTheDocument();
@@ -1235,7 +1240,7 @@ describe('GigaAM page', () => {
 		render(Page);
 		const nav = await screen.findByRole('navigation', { name: 'Разделы приложения' });
 		await fireEvent.click(within(nav).getByRole('button', { name: 'История' }));
-		expect(screen.queryByRole('heading', { name: /У разговора\s+есть продолжение\./ })).toBeNull();
+		expect(screen.queryByRole('heading', { name: 'Запись и импорт' })).toBeNull();
 		expect(screen.getByRole('tree', { name: 'Записи и папки' })).toBeInTheDocument();
 	});
 
