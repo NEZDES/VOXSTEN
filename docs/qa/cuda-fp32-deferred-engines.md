@@ -29,7 +29,6 @@ The failure reproduced and the fix passed despite high desktop VRAM occupancy.
 ## Native evidence
 
 Host: Windows x64, RTX 2060 6 GiB, driver 610.74.
-Build/evidence directory: `G:\Dev\iris-builds\voxsten-cuda-live-3b7e332`.
 Builds and Cargo caches are on G:. No user profile was modified.
 
 - `fp32-baseline.log`: FP32, cuDNN 9.28.1.4, CUDA EP, failure at 131 frames.

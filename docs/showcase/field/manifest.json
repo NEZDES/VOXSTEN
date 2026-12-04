@@ -2,27 +2,9 @@
   "product": "VØXSTEN",
   "version": "0.3.5",
   "edition": "FIELD",
-  "build": 73,
-  "source_commit": "ff0b5d8",
   "tag": "v0.3.5",
   "release": "https://github.com/NEZDES/VOXSTEN/releases/tag/v0.3.5",
-  "captured_at": "2026-12-04",
   "platform": "Windows x64 (packaged portable)",
-  "viewport": {
-    "width": 1440,
-    "height": 960,
-    "device_scale_factor": 1
-  },
-  "capture_note": "Viewport forced with CDP Emulation.setDeviceMetricsOverride; application and data are real.",
-  "demo_data": {
-    "audio": "Windows SAPI synthetic speech (Microsoft Irina Desktop)",
-    "model": "v3_e2e_ctc.fp32",
-    "compare_variants": [
-      "v3_e2e_ctc.int8",
-      "v3_e2e_ctc.fp32"
-    ],
-    "pii": "none"
-  },
   "count": 10,
   "screenshots": [
     {

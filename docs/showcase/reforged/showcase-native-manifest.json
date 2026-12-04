@@ -5,7 +5,7 @@
   "origin": "Real V\u00d8XSTEN 0.3.2 Windows build, isolated QA profile, real ASR on public speech fixtures. No IPC mocks.",
   "capture": {
     "host_display": "1024x768",
-    "viewport_override": "1440x960 via CDP Emulation.setDeviceMetricsOverride",
+    "viewport_override": "1440x960",
     "note": "Real Windows build, real ASR results, real hardware state. Only the viewport size is imposed."
   },
   "hardware": {

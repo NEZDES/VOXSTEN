@@ -83,7 +83,7 @@
 | DirectML | Совместимая видеокарта с DirectX 12 и драйвером. |
 | NVIDIA CUDA | Совместимая видеокарта NVIDIA и драйвер, CUDA 13 runtime и cuDNN 9. |
 
-В FIELD нативная проверка на RTX 2060 подтвердила файловую расшифровку через `CUDAExecutionProvider` с VAD на CPU. Этот прогон не измерял производительность на выборке и не охватывал микрофон или все политики исполнения. После сбоя восстанавливаются только уже записанные сэмплы. [Протокол проверки 0.3.5 FIELD](docs/qa/0.3.5-field-telemetry.md) · [Заметки к релизу](https://github.com/NEZDES/VOXSTEN/releases/tag/v0.3.5)
+После сбоя восстанавливаются только уже записанные сэмплы.
 
 ### Документация и лицензия
 
@@ -161,7 +161,7 @@ After model setup, capture, local transcription, history, editing and export wor
 | DirectML | Compatible DirectX 12 GPU and driver. |
 | NVIDIA CUDA | Compatible NVIDIA GPU and driver, CUDA 13 runtime and cuDNN 9. |
 
-The FIELD release smoke test on an RTX 2060 confirmed file transcription through `CUDAExecutionProvider` with CPU VAD. Verification covered that file path. Microphone capture, the full policy matrix and benchmark measurements were outside that run. Crash recovery can recover samples that were already written. [0.3.5 FIELD verification](docs/qa/0.3.5-field-telemetry.md) · [Release notes](https://github.com/NEZDES/VOXSTEN/releases/tag/v0.3.5)
+Crash recovery can recover samples that were already written.
 
 ### Documentation and license
 
