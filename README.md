@@ -1,177 +1,170 @@
-# VØXSTEN · REFORGED
+# VØXSTEN 0.3.5 FIELD
 
-[Русский](#русский) · [English](#english) · [Скачать / Download](#download)
+[Русский](#русский) · [English](#english)
 
-![VØXSTEN by NZDS/SOFTWARE. Sound into substance. Графитовый знак Ø с бордовой звуковой волной.](docs/showcase/hero.jpg)
+![VØXSTEN 0.3.5 FIELD by NZDS/SOFTWARE. Offline speech-to-text for Windows x64. Справа — нативный кадр активной записи.](docs/showcase/field/hero.png)
 
-**VØXSTEN (VOXSTEN)** — бесплатное приложение с открытым исходным кодом для локального распознавания речи и транскрибации аудио и видео на Windows. Запишите разговор или откройте файл, отредактируйте расшифровку по таймкодам и сохраните текст либо субтитры.
-
-**VØXSTEN (VOXSTEN)** is free, open-source speech-to-text software for Windows. Record audio or open a media file, edit the timestamped transcript, and export text or subtitles. The default model is designed for Russian speech.
+**Бесплатное локальное распознавание русской речи на Windows.** Записывайте созвоны и интервью, расшифровывайте аудио и видео, правьте текст по таймкодам и экспортируйте субтитры.
 
 <a name="download"></a>
 
-## Скачать / Download
+**[↓ Установщик Windows x64](https://github.com/NEZDES/VOXSTEN/releases/download/v0.3.5/voxsten-0.3.5-windows-x64-setup.exe)** · **[↓ Portable ZIP](https://github.com/NEZDES/VOXSTEN/releases/download/v0.3.5/voxsten-0.3.5-windows-x64-portable.zip)** · [Релиз 0.3.5 FIELD](https://github.com/NEZDES/VOXSTEN/releases/tag/v0.3.5) · [SHA-256](https://github.com/NEZDES/VOXSTEN/releases/download/v0.3.5/SHA256SUMS.txt)
 
-**[Установщик Windows x64 / Windows x64 installer](https://github.com/NEZDES/VOXSTEN/releases/download/v0.3.2/voxsten-0.3.2-windows-x64-setup.exe)** · [Portable ZIP](https://github.com/NEZDES/VOXSTEN/releases/download/v0.3.2/voxsten-0.3.2-windows-x64-portable.zip) · [SHA-256](https://github.com/NEZDES/VOXSTEN/releases/download/v0.3.2/SHA256SUMS.txt) · [Релиз / Release v0.3.2](https://github.com/NEZDES/VOXSTEN/releases/tag/v0.3.2)
-
-Запустите установщик или полностью распакуйте ZIP и откройте `voxsten.exe`, оставив DLL рядом. Установщик не подписан.
-
-Run the installer, or extract the entire ZIP and launch `voxsten.exe` with its neighboring DLLs intact. The installer is unsigned.
-
----
+[Быстрый старт / Quick Start](#быстрый-старт) · [Документация / Docs](#документация-и-лицензия) · [English downloads](#english)
 
 ## Русский
 
-[Быстрый старт](#быстрый-старт) · [Интерфейс](#интерфейс) · [FAQ](#частые-вопросы) · [Требования, модели и сборка](#technical)
+[Быстрый старт](#быстрый-старт) · [Интерфейс](#интерфейс-field) · [Захват](#пять-режимов-захвата) · [ASR и модели](#локальное-распознавание-и-модели) · [Приватность](#приватность-и-google-drive-backup) · [Требования](#системные-требования)
 
-### Рабочая станция для расшифровок
-
-VØXSTEN от **NZDS/SOFTWARE** объединяет запись, распознавание, библиотеку и редактор в одном настольном приложении. Базовое распознавание русской речи работает офлайн после однократной загрузки модели. Для него достаточно CPU. На совместимом оборудовании доступны DirectML и NVIDIA CUDA.
-
-В **REFORGED** новая оболочка Editorial Workstation, редакционный вид расшифровки и собственный плеер с перемоткой и скоростью. Настройки открываются в отдельном центре управления. Модели и среда выполнения имеют собственные экраны. Интерфейс поддерживает русский и английский языки, тёмную и светлую темы и перестраивает навигацию в узком окне.
+**VØXSTEN (VOXSTEN) от NZDS/SOFTWARE** — бесплатная рабочая станция с открытым исходным кодом для записи и транскрибации на Windows x64. В одном окне доступны запись созвона, импорт аудио и видео, локальное распознавание речи (ASR), библиотека и редактор. Базовая модель GigaAM распознаёт русскую речь с пунктуацией. После загрузки модели весь этот цикл работает офлайн.
 
 ### Быстрый старт
 
-1. Скачайте и запустите [сборку Windows x64](#download).
-2. На экране **Новая расшифровка** загрузите базовую модель, если приложение предложит это сделать. Загрузка занимает около 227 МБ.
-3. Откройте аудио или видео либо выберите источник записи: микрофон, системный звук или приложение Windows.
-4. Откройте результат в **Истории**. Прослушайте нужный отрывок по таймкоду, исправьте текст и экспортируйте его.
+1. Запустите установщик или распакуйте **весь** Portable ZIP и откройте `voxsten.exe`. Оставьте DLL рядом с исполняемым файлом. Обе сборки не подписаны и могут вызвать предупреждение SmartScreen.
+2. Загрузите базовую модель с главного экрана по запросу приложения. Потребуется подключение к интернету и около 227 МБ трафика.
+3. Откройте аудио или видео либо выберите источник и начните запись. Для созвона выберите «Приложение + микрофон», чтобы захватить собеседников и свой голос.
+4. Откройте результат в **Истории**. Щёлкните по таймкоду, прослушайте фрагмент, поправьте текст и экспортируйте расшифровку.
 
-### Интерфейс
+### Интерфейс FIELD
 
-[![Новая расшифровка в VØXSTEN REFORGED: микрофон, системный звук, приложение и импорт записи.](docs/showcase/reforged/ru/01-home.png)](docs/showcase/reforged/ru/01-home.png)
+[![Запись в VØXSTEN FIELD: таймер и индикаторы уровня, выбор источника и недавние расшифровки. Русский интерфейс, тёмная тема.](docs/showcase/field/screenshots/02-recording-ru-dark.png)](docs/showcase/field/screenshots/02-recording-ru-dark.png)
 
-*Запишите выбранный источник или откройте готовую запись.*
+**Запись и импорт.** Консоль захвата встроена в главный экран. Сегментные индикаторы показывают фактический уровень сигнала.
 
-[![Редактор VØXSTEN с плеером, таймкодами и расшифровкой русской речи.](docs/showcase/reforged/transcript-ru.jpg)](docs/showcase/reforged/ru/03-transcript.png)
+[![Редактор расшифровки с плеером, таймкодами, библиотекой и вкладками текста и заметок. Русский интерфейс, тёмная тема.](docs/showcase/field/screenshots/04-transcript-ru-dark.png)](docs/showcase/field/screenshots/04-transcript-ru-dark.png)
 
-*Вернитесь к нужному фрагменту аудио и отредактируйте текст в контексте.*
+**Расшифровка и редактор.** Перематывайте по таймкодам, меняйте скорость воспроизведения, правьте сегменты и имена говорящих. В библиотеке есть поиск и папки, к записи можно прикрепить заметки с изображениями. Экспорт текста — TXT, Markdown, SRT, WebVTT и JSON. Опциональная диаризация выделяет говорящих, имена можно назначить вручную.
 
-[Семь нативных скриншотов на русском](docs/showcase/reforged/README.md#русский) · [Источник демонстрационной речи](docs/showcase/reforged/ATTRIBUTION.md)
+| Рабочая область | Нативные кадры |
+| --- | --- |
+| Главный экран | [RU · тёмная](docs/showcase/field/screenshots/01-home-ru-dark.png) · [EN · светлая](docs/showcase/field/screenshots/01-home-en-light.png) |
+| Библиотека и редактор | [История · RU](docs/showcase/field/screenshots/03-history-ru-dark.png) · [Редактор · EN, светлая](docs/showcase/field/screenshots/04-transcript-en-light.png) |
+| Локальный ASR | [Модели](docs/showcase/field/screenshots/06-models-ru-dark.png) · [Сравнение](docs/showcase/field/screenshots/05-compare-ru-dark.png) |
+| Диагностика и оформление | [Среда выполнения и телеметрия](docs/showcase/field/screenshots/07-runtime-ru-dark.png) · [Тема и язык](docs/showcase/field/screenshots/08-settings-ru-dark.png) |
 
-### Возможности и сценарии
+<p>
+<a href="docs/showcase/field/screenshots/06-models-ru-dark.png"><img width="48%" src="docs/showcase/field/screenshots/06-models-ru-dark.png" alt="Каталог моделей GigaAM, установленные варианты INT8 и FP32"></a>
+<a href="docs/showcase/field/screenshots/07-runtime-ru-dark.png"><img width="48%" src="docs/showcase/field/screenshots/07-runtime-ru-dark.png" alt="Среда выполнения с данными об устройстве NVIDIA и провайдере ONNX Runtime"></a>
+</p>
 
-- **Совещания и звонки.** Запишите микрофон, системный звук или дерево процессов выбранного приложения. Перейдите к нужному фрагменту по таймкоду и подготовьте саммари с настроенным обработчиком.
-- **Интервью, лекции и подкасты.** Импортируйте аудио или видео, слушайте запись с нужной скоростью, редактируйте реплики и экспортируйте результат в TXT, Markdown, SRT, WebVTT или JSON. Опциональная диаризация добавляет метки говорящих, которые можно исправить вручную.
-- **Голосовые сообщения и архив.** Перетащите файл в окно, скопируйте готовый текст, организуйте записи в папки и найдите их позже поиском в истории.
-- **Подбор модели.** Запустите две или больше установленных моделей на одной записи. Сравнение сохраняется отдельно от оригинальной расшифровки. При наличии эталона можно посчитать WER и CER.
+Кадры сняты с упакованного Windows Portable 0.3.5 FIELD (build 73). Расшифровки получены локально на синтезированных русскоязычных примерах. [Происхождение и атрибуция кадров](docs/showcase/field/ATTRIBUTION.md) · [Манифест](docs/showcase/field/manifest.json)
 
-VØXSTEN подходит тем, кто регулярно переводит русскоязычное аудио в текст и хочет вручную проверять результат: журналистам, исследователям, авторам и командам, которые расшифровывают совещания. Это локальная альтернатива облачным сервисам транскрибации для индивидуальной работы с записями. В отличие от CLI, здесь есть захват звука и редактор с плеером. Среди универсальных транскрибаторов VØXSTEN выделяется настройками по умолчанию для русской речи и захватом отдельных приложений Windows.
+### Пять режимов захвата
 
-### Частые вопросы
+| Режим | Что записывает |
+| --- | --- |
+| Микрофон | Голос с выбранного входа, например интервью или диктовку |
+| Системный звук | Звук, который воспроизводится на компьютере |
+| Приложение | Звук дерева процессов выбранного приложения Windows |
+| Системный звук + микрофон | Воспроизведение и ваш голос на отдельных дорожках |
+| Приложение + микрофон | Звук выбранного приложения и ваш голос на отдельных дорожках |
 
-**Что работает без интернета?** После установки модели локальный захват, распознавание, воспроизведение, редактирование и экспорт работают офлайн. Внешний ASR отправляет аудио на выбранный сервер, удалённое саммари или корректура передают текст и запрос настроенному сервису. Резервное копирование в Google Drive включается отдельно.
+При захвате браузера в запись могут попасть другие вкладки того же дерева процессов. Для импорта подходят WAV, MP3, FLAC, M4A, OGG и MP4 с поддерживаемой аудиодорожкой. Доступность декодирования зависит от кодека внутри контейнера. Для сохранения звука доступны **OGG/Opus** (по умолчанию) и **MP3** для компактных файлов, **FLAC** и **WAV** без потерь.
 
-**Английский интерфейс означает распознавание английской речи?** Язык меню и модель распознавания выбираются отдельно. Основная модель рассчитана на русский. Для смешанной речи есть дополнительные многоязычные варианты, качество стоит проверять на своих записях.
+### Локальное распознавание и модели
 
-**Обязательна ли видеокарта NVIDIA?** Нет. Доступен CPU, а совместимые видеокарты могут использовать DirectML. В v0.3.2 реальное распознавание повторно проверено через DirectML на RTX 2060. Для CUDA в этом релизе новой проверки инференса нет.
+- **Русский ASR.** Базовая GigaAM v3 E2E CTC INT8 добавляет пунктуацию. Доступна полноточная FP32 для сравнения, а также дополнительные модели, в том числе многоязычные. Язык интерфейса выбирается отдельно от языка распознавания.
+- **Инференс на CPU и GPU.** Локальный движок использует ONNX Runtime. В «Среде выполнения» можно выбрать CPU, автоматический режим с возвратом на CPU или «Только GPU». Для совместимых устройств доступны DirectML и NVIDIA CUDA. В гибридном режиме распознавание идёт на GPU, а детектор голосовой активности (VAD) — на CPU.
+- **Сравнение на своём аудио.** Запустите две или больше установленных моделей на одной записи и сопоставьте тексты и время обработки. Исходная расшифровка сохраняется. Для WER/CER нужен эталонный текст. FP32 требует больше памяти, а качество стоит оценивать на своих материалах.
+- **Телеметрия исполнения.** Показывает выбранную политику и фактическую модель, провайдер и устройство после запуска, загрузку CPU и RAM процесса. Загрузка GPU и VRAM доступны для NVIDIA через NVML и относятся ко всему устройству. Для DirectML GPU-поля могут быть пустыми.
 
-**Можно записать конкретную вкладку браузера?** Захват приложения работает на уровне дерева процессов. В запись могут попасть другие вкладки этого браузера.
+### Приватность и Google Drive Backup
 
-**Что установить для саммари или диаризации?** Для диаризации доступна отдельная модель. Для саммари и корректуры настройте локальный Ollama/GGUF или внешний OpenAI-совместимый сервис. Эти результаты хранятся отдельно от исходного текста.
+После установки модели захват, локальная транскрибация, история, редактирование и экспорт работают без интернета. Аудио и текст хранятся на компьютере. Внешний ASR, если его выбрать, отправляет аудио настроенному серверу. Для саммари и корректуры можно подключить локальный Ollama/GGUF или внешний OpenAI-совместимый сервис, которому передаются текст и запрос.
+
+**Google Drive Backup** включается отдельно. Можно сохранять снимки отдельных записей или копию всей библиотеки, включая звук, импортированные файлы, изображения заметок и снимок базы. Модели, ключи и токены исключены. Приложение проверяет восстановленную библиотеку в отдельном каталоге до переключения. Копирование одностороннее, старые объекты на Drive автоматически не удаляются. В 0.3.5 сквозная проверка с живым аккаунтом Google не проводилась. [Как устроено резервное копирование](docs/GOOGLE_DRIVE_BACKUP.md)
+
+### Системные требования
+
+| Компонент | Требования |
+| --- | --- |
+| ОС | Windows x64 и Microsoft Edge WebView2 Runtime. Проверенная среда — Windows 11 x64. |
+| Базовый режим | CPU, около 227 МБ для стартовой модели и место для записей и дополнительных моделей. GPU, Docker и подписка не требуются. |
+| DirectML | Совместимая видеокарта с DirectX 12 и драйвером. |
+| NVIDIA CUDA | Совместимая видеокарта NVIDIA и драйвер, CUDA 13 runtime и cuDNN 9. |
+
+В FIELD нативная проверка на RTX 2060 подтвердила файловую расшифровку через `CUDAExecutionProvider` с VAD на CPU. Этот прогон не измерял производительность на выборке и не охватывал микрофон или все политики исполнения. После сбоя восстанавливаются только уже записанные сэмплы. [Протокол проверки 0.3.5 FIELD](docs/qa/0.3.5-field-telemetry.md) · [Заметки к релизу](https://github.com/NEZDES/VOXSTEN/releases/tag/v0.3.5)
+
+### Документация и лицензия
+
+[Первый запуск и перенос данных](docs/VOXSTEN.md) · [Модели и офлайн-подготовка](docs/MODEL.md) · [Резервные копии](docs/GOOGLE_DRIVE_BACKUP.md) · [Сборка](docs/BUILD.md) · [История версий](CHANGELOG.md)
+
+VØXSTEN поддерживает **NZDS/SOFTWARE**. Проект основан на [GigaAM Desktop](https://github.com/kwexz/GigaAM-Desktop) автора **kwexz**. Сохранены исходная [лицензия MIT](LICENSE) и авторское уведомление. У моделей GigaAM, VAD и библиотек действуют собственные условия. [Уведомления о сторонних компонентах](docs/THIRD_PARTY_NOTICES.md) · [Сообщить об ошибке](https://github.com/NEZDES/VOXSTEN/issues)
 
 ---
 
 ## English
 
-[Quick start](#quick-start) · [Interface](#interface) · [FAQ](#faq) · [Requirements, models and build](#technical)
+[Русский](#русский) · [Quick Start](#quick-start) · [Interface](#field-interface) · [Capture](#five-capture-modes) · [Models](#local-asr-and-models) · [Privacy](#privacy-and-google-drive-backup) · [Requirements](#system-requirements) · [Documentation](#documentation-and-license)
 
-### A desktop workstation for transcripts
+**VØXSTEN (VOXSTEN) by NZDS/SOFTWARE** is free, open-source offline speech-to-text software for Windows x64. Record calls and interviews, transcribe audio and video locally, edit the timestamped transcript and export text or subtitles. The default GigaAM model is designed for Russian speech with punctuation. Once the model is installed, the entire workflow runs offline.
 
-VØXSTEN by **NZDS/SOFTWARE** brings recording, local ASR, a searchable library, and transcript editing into one Windows desktop app. The default Russian speech recognition workflow runs offline after a one-time model download. CPU transcription works out of the box once the model is installed. Compatible hardware can use DirectML or NVIDIA CUDA for GPU-accelerated transcription.
+**[↓ Windows x64 installer](https://github.com/NEZDES/VOXSTEN/releases/download/v0.3.5/voxsten-0.3.5-windows-x64-setup.exe)** · **[↓ Portable ZIP](https://github.com/NEZDES/VOXSTEN/releases/download/v0.3.5/voxsten-0.3.5-windows-x64-portable.zip)** · [0.3.5 FIELD release](https://github.com/NEZDES/VOXSTEN/releases/tag/v0.3.5) · [SHA-256](https://github.com/NEZDES/VOXSTEN/releases/download/v0.3.5/SHA256SUMS.txt)
 
-**REFORGED** introduces the Editorial Workstation navigation, a document-style transcript and a dedicated player with seeking and playback speed. Settings has its own control center, with separate Models and Runtime workspaces. The interface supports Russian and English, dark and light themes, and compact navigation in narrow windows.
+### Quick Start
 
-### Quick start
+1. Run the installer or extract the **entire** Portable ZIP and open `voxsten.exe` with its neighboring DLLs in place. Both builds are unsigned and may trigger a SmartScreen warning.
+2. Download the base model from the home screen when prompted. The download is about 227 MB and requires an internet connection.
+3. Open an audio or video file, or choose a source and start recording. Use Application + microphone to capture both sides of a call.
+4. Open the result in the **Library**, click a timecode to play the segment, edit the transcript and export it.
 
-1. Download and launch a [Windows x64 build](#download).
-2. In **New transcript**, download the standard model when prompted. The download is approximately 227 MB.
-3. Import an audio or video file, or choose microphone, system audio, or a Windows application and start recording.
-4. Open the result in **Library**. Play the segment you need from its timecode, edit the text, and export it.
+### FIELD interface
 
-### Interface
+[![VØXSTEN FIELD record and import workspace, with source controls and recent transcripts, in English and light theme.](docs/showcase/field/screenshots/01-home-en-light.png)](docs/showcase/field/screenshots/01-home-en-light.png)
 
-[![VØXSTEN REFORGED New transcript workspace showing microphone, system audio, application capture and file import.](docs/showcase/reforged/en/01-home.png)](docs/showcase/reforged/en/01-home.png)
+**Record and import.** The capture console is built into Home. The segmented meters reflect the actual signal level.
 
-*Record from a selected source or open a media file.*
+[![English light-theme transcript editor with a player, timestamps, library and transcript tabs.](docs/showcase/field/screenshots/04-transcript-en-light.png)](docs/showcase/field/screenshots/04-transcript-en-light.png)
 
-[![VØXSTEN transcript editor with the built-in player, timecodes and Russian speech in an English interface.](docs/showcase/reforged/transcript-en.jpg)](docs/showcase/reforged/en/03-transcript.png)
+**Transcript editor.** Seek by timecode, adjust playback speed, edit segments and speaker names, and organize recordings in searchable folders. Attach notes and images to recordings. Export TXT, Markdown, SRT, WebVTT or JSON. Optional diarization labels speakers, and you can set their names manually.
 
-*Go back to the original audio and edit the transcript in context.*
-
-[Seven native screenshots in English](docs/showcase/reforged/README.md#english) · [Demo audio credit](docs/showcase/reforged/ATTRIBUTION.md)
-
-### Features and use cases
-
-- **Meetings and calls.** Capture your microphone, the system mix, or the selected application's process tree. Jump to the original audio by timestamp and prepare a summary using a configured provider.
-- **Interviews, lectures and podcasts.** Import audio or video, adjust playback speed, edit segments, and export TXT, Markdown, SRT, WebVTT, or JSON. Optional speaker diarization adds labels you can correct manually.
-- **Voice messages and archives.** Drop in a recording, copy the transcript, organize recordings in folders, and find them later through library search.
-- **Model evaluation.** Run at least two installed models on the same recording and keep the comparison separate from the original transcript. Supply a reference to calculate WER and CER.
-
-VØXSTEN fits journalists, researchers, creators and teams that regularly transcribe Russian speech and review the result. For individual work on recordings, offline transcription offers an alternative to cloud transcription services. The built-in capture, player and editor make it a desktop workflow alongside CLI tools for scripting. Compared with general-purpose multilingual transcribers, VØXSTEN focuses on Russian-first defaults and per-application Windows audio capture.
-
-### FAQ
-
-**What works offline?** After model setup, local recording, transcription, playback, editing and export work offline. External ASR sends audio to the selected server. Remote summarization or proofreading sends the transcript and prompt to the configured endpoint. Google Drive backup is a separate opt-in.
-
-**Does the English interface imply English speech recognition?** The interface language and recognition model are independent. The default model is designed for Russian. Optional multilingual models are available for mixed-language recordings. Evaluate their output on your own material.
-
-**Do I need an NVIDIA GPU?** No. CPU is available, and compatible GPUs can use DirectML. Real transcription on the RTX 2060 was verified again with DirectML for v0.3.2. CUDA inference was not re-verified for this release.
-
-**Can I record just one browser tab?** Application capture works at the process-tree level. It can pick up audio from other tabs in the same browser.
-
-**What do summaries and diarization require?** Diarization has a separate speaker model. To summarize or proofread text, configure local Ollama/GGUF or an external OpenAI-compatible provider. These results are stored separately from the original transcript.
-
----
-
-<a name="technical"></a>
-
-## Требования, модели и сборка / Requirements, models and build
-
-### Системные требования / System requirements
-
-| Компонент / Component | Требования / Requirements |
+| Workspace | Native captures |
 | --- | --- |
-| Windows | Windows x64. Проверено на Windows 11 / Verified on Windows 11. |
-| Desktop runtime | Microsoft Edge WebView2 Runtime. |
-| Базовый режим / Basic mode | CPU, место для записей и моделей; загрузка базовой модели ≈227 МБ / CPU, space for recordings and models; base model download ≈227 MB. |
-| DirectML | Совместимый GPU с DirectX 12 и драйвером / Compatible DirectX 12 GPU and driver. |
-| CUDA | Совместимый NVIDIA GPU и драйвер, CUDA 13 runtime и cuDNN 9 / Compatible NVIDIA GPU and driver, CUDA 13 runtime and cuDNN 9. |
+| Home and recording | [Home · RU, dark](docs/showcase/field/screenshots/01-home-ru-dark.png) · [Active capture · RU, dark](docs/showcase/field/screenshots/02-recording-ru-dark.png) |
+| Library and editing | [History](docs/showcase/field/screenshots/03-history-ru-dark.png) · [Editor · RU, dark](docs/showcase/field/screenshots/04-transcript-ru-dark.png) |
+| Local ASR | [Models](docs/showcase/field/screenshots/06-models-ru-dark.png) · [Model comparison](docs/showcase/field/screenshots/05-compare-ru-dark.png) |
+| Diagnostics and appearance | [Runtime telemetry](docs/showcase/field/screenshots/07-runtime-ru-dark.png) · [Theme and language](docs/showcase/field/screenshots/08-settings-ru-dark.png) |
 
-### Модели / Models
+Captured from the packaged 0.3.5 FIELD Windows portable build (build 73). The software transcribed synthetic Russian speech locally. [Capture provenance and credit](docs/showcase/field/ATTRIBUTION.md) · [Manifest](docs/showcase/field/manifest.json)
 
-| Модель / Model | Назначение / Purpose |
+### Five capture modes
+
+| Mode | What it captures |
 | --- | --- |
-| GigaAM v3 E2E CTC INT8 | По умолчанию: русская речь с пунктуацией / Default: Russian speech with punctuation. |
-| GigaAM v3 E2E CTC FP32 | Полноточный вариант для сравнения, требует больше памяти / Full-precision variant for comparison, with higher memory use. |
-| GigaAM v3 CTC INT8 / FP32 | Русская речь без встроенной пунктуации / Russian speech without built-in punctuation. |
-| GigaAM Multilingual CTC INT8 | Дополнительные модели для смешанной речи / Optional models for mixed-language material. |
-| GigaAM v3 RNNT / E2E RNNT FP32 | Дополнительные русские модели; требуется ONNX ASR sidecar / Optional Russian models requiring the ONNX ASR sidecar. |
+| Microphone | Voice from the selected input, for interviews or dictation |
+| System audio | Audio playing on the computer |
+| Application | Audio from the chosen Windows application’s process tree |
+| System audio + microphone | Playback and your voice, on separate tracks |
+| Application + microphone | The chosen app and your voice, on separate tracks |
 
-В **Среде выполнения** можно выбрать CPU, автоматический режим с возвратом на CPU или режим «Только GPU», а также проверить состояние DirectML и CUDA.  
-In **Runtime**, choose CPU, automatic GPU selection with CPU fallback, or GPU-only mode, and check DirectML and CUDA readiness.
+Browser capture can include other tabs in the same process tree. Import WAV, MP3, FLAC, M4A, OGG or MP4 with a supported audio track. Decoding depends on the codec in the container. Save audio as **OGG/Opus** (the default) or **MP3** for smaller files, or choose lossless **FLAC** or **WAV**.
 
-[Модели и офлайн-подготовка / Model files and offline setup](docs/MODEL.md) · [Нативная проверка v0.3.2 / Native verification](docs/qa/0.3.2-reforged.md)
+### Local ASR and models
 
-### Сборка / Build
+- **Russian ASR.** The default GigaAM v3 E2E CTC INT8 model adds punctuation. A full-precision FP32 variant and optional models, including multilingual variants, are available. Interface language and ASR language are independent.
+- **CPU and GPU acceleration.** The local engine uses ONNX Runtime. Runtime settings offer CPU, automatic selection with CPU fallback, and GPU-only execution. Compatible hardware can use DirectML or NVIDIA CUDA. Hybrid execution runs ASR on the GPU and voice activity detection (VAD) on the CPU.
+- **Compare on your own material.** Run at least two installed models on the same recording and compare outputs and processing times. The original transcript is preserved. WER/CER require a reference transcript. FP32 uses more memory, and you can evaluate accuracy on your own recordings.
+- **Runtime telemetry.** Inspect the configured policy and the actual model, provider and device after inference starts, along with CPU utilization and process RAM. GPU utilization and VRAM are device-wide NVIDIA NVML readings. DirectML can leave GPU fields blank.
 
-Понадобятся Git, Node.js/npm, Rust из `rust-toolchain.toml`, Visual Studio C++ Build Tools, WebView2 и Python для упаковки.  
-Install Git, Node.js/npm, the Rust toolchain pinned in `rust-toolchain.toml`, Visual Studio C++ Build Tools, WebView2, and Python for packaging.
+### Privacy and Google Drive Backup
 
-```powershell
-git clone --branch v0.3.2 https://github.com/NEZDES/VOXSTEN.git
-cd VOXSTEN
-npm ci
-npm run tauri build
-python scripts/package-voxsten-windows.py
-```
+After model setup, capture, local transcription, history, editing and export work offline. Audio and text are stored on your computer. If you choose external ASR, it sends audio to the configured server. Summaries and proofreading can use local Ollama/GGUF or a configured OpenAI-compatible endpoint that receives the transcript and prompt.
 
-[Сборка Windows и экспериментальные клиенты / Windows build and development previews](docs/BUILD.md) · [Первый запуск и перенос данных / First run and data migration](docs/VOXSTEN.md)
+**Google Drive Backup** is optional. Save individual recording snapshots or back up the whole library, including recordings, imported files, note images and a database snapshot. Models, keys and tokens are excluded. A restore is staged and verified before the app switches libraries. Backup is one-way, and older Drive objects require manual cleanup. End-to-end testing on a live Google account was outside the 0.3.5 release verification. [Backup and restore documentation](docs/GOOGLE_DRIVE_BACKUP.md)
 
-### Лицензия / License
+### System requirements
 
-VØXSTEN поддерживает **NZDS/SOFTWARE**. Проект — независимый форк [GigaAM Desktop](https://github.com/kwexz/GigaAM-Desktop), созданного **kwexz**. Сохранены [лицензия MIT](LICENSE) и авторское уведомление. У моделей и библиотек свои условия.
+| Component | Requirements |
+| --- | --- |
+| OS | Windows x64 and Microsoft Edge WebView2 Runtime. Verified environment: Windows 11 x64. |
+| Base mode | CPU, approximately 227 MB for the base model, and storage for recordings and extra models. Runs without a GPU, Docker or a subscription. |
+| DirectML | Compatible DirectX 12 GPU and driver. |
+| NVIDIA CUDA | Compatible NVIDIA GPU and driver, CUDA 13 runtime and cuDNN 9. |
 
-VØXSTEN is maintained by **NZDS/SOFTWARE**. It is an independent fork of [GigaAM Desktop](https://github.com/kwexz/GigaAM-Desktop), originally developed by **kwexz**. The original [MIT license](LICENSE) and copyright notice are preserved. Models and runtimes have their own terms.
+The FIELD release smoke test on an RTX 2060 confirmed file transcription through `CUDAExecutionProvider` with CPU VAD. Verification covered that file path. Microphone capture, the full policy matrix and benchmark measurements were outside that run. Crash recovery can recover samples that were already written. [0.3.5 FIELD verification](docs/qa/0.3.5-field-telemetry.md) · [Release notes](https://github.com/NEZDES/VOXSTEN/releases/tag/v0.3.5)
 
-[Уведомления / Third-party notices](docs/THIRD_PARTY_NOTICES.md) · [История версий / Changelog](CHANGELOG.md) · [Сообщить об ошибке / Issues](https://github.com/NEZDES/VOXSTEN/issues) · [Безопасность / Security](SECURITY.md)
+### Documentation and license
+
+[First run and migration (RU)](docs/VOXSTEN.md) · [Models and offline setup](docs/MODEL.md) · [Backup and restore](docs/GOOGLE_DRIVE_BACKUP.md) · [Build from source](docs/BUILD.md) · [Changelog](CHANGELOG.md)
+
+VØXSTEN is maintained by **NZDS/SOFTWARE** and is based on [GigaAM Desktop](https://github.com/kwexz/GigaAM-Desktop) by **kwexz**. The original [MIT license](LICENSE) and copyright notice are preserved. GigaAM models, VAD and libraries retain their respective terms. [Third-party notices](docs/THIRD_PARTY_NOTICES.md) · [Report an issue](https://github.com/NEZDES/VOXSTEN/issues)

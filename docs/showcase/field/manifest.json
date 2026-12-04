@@ -1,0 +1,129 @@
+{
+  "product": "VØXSTEN",
+  "version": "0.3.5",
+  "edition": "FIELD",
+  "build": 73,
+  "source_commit": "ff0b5d8",
+  "tag": "v0.3.5",
+  "release": "https://github.com/NEZDES/VOXSTEN/releases/tag/v0.3.5",
+  "captured_at": "2026-12-04",
+  "platform": "Windows x64 (packaged portable)",
+  "viewport": {
+    "width": 1440,
+    "height": 960,
+    "device_scale_factor": 1
+  },
+  "capture_note": "Viewport forced with CDP Emulation.setDeviceMetricsOverride; application and data are real.",
+  "demo_data": {
+    "audio": "Windows SAPI synthetic speech (Microsoft Irina Desktop)",
+    "model": "v3_e2e_ctc.fp32",
+    "compare_variants": [
+      "v3_e2e_ctc.int8",
+      "v3_e2e_ctc.fp32"
+    ],
+    "pii": "none"
+  },
+  "count": 10,
+  "screenshots": [
+    {
+      "file": "screenshots/01-home-en-light.png",
+      "view": "home",
+      "locale": "en",
+      "theme": "light",
+      "width": 1440,
+      "height": 960,
+      "bytes": 113272,
+      "sha256": "c4a017cd885fb9e666009b78625f7a9a8dfbd85ccb3eba6780cff9c9fafbd1b7"
+    },
+    {
+      "file": "screenshots/01-home-ru-dark.png",
+      "view": "home",
+      "locale": "ru",
+      "theme": "dark",
+      "width": 1440,
+      "height": 960,
+      "bytes": 115593,
+      "sha256": "15493cc45468e3fa5aa660b64e1b81238b406db5787b3813f8b710ceb00b77b3"
+    },
+    {
+      "file": "screenshots/02-recording-ru-dark.png",
+      "view": "recording",
+      "locale": "ru",
+      "theme": "dark",
+      "width": 1440,
+      "height": 960,
+      "bytes": 125379,
+      "sha256": "e685b3025adcc84ebabc15c013885297dff1995d3646770c8c6d5aaaac1e3b96"
+    },
+    {
+      "file": "screenshots/03-history-ru-dark.png",
+      "view": "history",
+      "locale": "ru",
+      "theme": "dark",
+      "width": 1440,
+      "height": 960,
+      "bytes": 99632,
+      "sha256": "80daa3a3741df31cb528687d464faa02fa89e27aa8afa0f30cb67a45f9cdfbd8"
+    },
+    {
+      "file": "screenshots/04-transcript-en-light.png",
+      "view": "transcript",
+      "locale": "en",
+      "theme": "light",
+      "width": 1440,
+      "height": 960,
+      "bytes": 103762,
+      "sha256": "ff9074114475fcef0a30d0bb40ae80beed3db6d2965a9aa79f0584c2660c2c3d"
+    },
+    {
+      "file": "screenshots/04-transcript-ru-dark.png",
+      "view": "transcript",
+      "locale": "ru",
+      "theme": "dark",
+      "width": 1440,
+      "height": 960,
+      "bytes": 112603,
+      "sha256": "f8f20ea894df59600e1ada0b27a7641632b8291952ca4f7e64dfedf4fda3b309"
+    },
+    {
+      "file": "screenshots/05-compare-ru-dark.png",
+      "view": "compare",
+      "locale": "ru",
+      "theme": "dark",
+      "width": 1440,
+      "height": 960,
+      "bytes": 120759,
+      "sha256": "6124023dd8f7ed2b3a8e8b7835c62828c3f86b9a15ade32aee2115ce4782ff63"
+    },
+    {
+      "file": "screenshots/06-models-ru-dark.png",
+      "view": "models",
+      "locale": "ru",
+      "theme": "dark",
+      "width": 1440,
+      "height": 960,
+      "bytes": 120640,
+      "sha256": "51c7da320e3d3dbf4882d9ef1d44ac6bc469163b266f408d392873f5592532f0"
+    },
+    {
+      "file": "screenshots/07-runtime-ru-dark.png",
+      "view": "runtime",
+      "locale": "ru",
+      "theme": "dark",
+      "width": 1440,
+      "height": 960,
+      "bytes": 108173,
+      "sha256": "77cfabc85b59044988e1ea417127cc9089a153915be46179a923c2ffbf572e4b"
+    },
+    {
+      "file": "screenshots/08-settings-ru-dark.png",
+      "view": "settings",
+      "locale": "ru",
+      "theme": "dark",
+      "width": 1440,
+      "height": 960,
+      "bytes": 110592,
+      "sha256": "75fb062f07265d7eb6f60239627cc682415accd152582389cf69ede6469b7eb0"
+    }
+  ]
+}
