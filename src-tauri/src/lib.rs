@@ -9,6 +9,7 @@ pub mod note_images;
 pub mod profile_identity;
 pub mod finalization;
 pub mod gpu_runtime;
+pub mod runtime_telemetry;
 pub mod external_asr;
 pub mod live;
 pub mod capture_target;
@@ -750,6 +751,23 @@ async fn gpu_status(app: tauri::AppHandle) -> Result<gpu_runtime::GpuStatusRepor
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn runtime_telemetry(app: tauri::AppHandle) -> crate::runtime_telemetry::RuntimeTelemetry {
+    let mode = {
+        let runtime = app.state::<WorkstationRuntime>();
+        let guard = match runtime.device_config.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.mode
+    };
+    let selected = app.state::<ModelManager>().selected().id().to_string();
+    crate::runtime_telemetry::snapshot(
+        crate::runtime_telemetry::mode_label(mode),
+        Some(&selected),
+    )
 }
 
 #[tauri::command]
@@ -1832,8 +1850,11 @@ impl FileProcessor for NativeQueueProcessor {
         if is_cancelled()? {
             return Err("transcription cancelled".into());
         }
+        crate::runtime_telemetry::begin_run(&job.model_version);
+        let result: Result<f64, String> = (|| {
         let settings = self.runtime.settings.lock().unwrap().clone();
         let device_config = self.runtime.device_config.lock().unwrap().clone();
+        let telemetry_cuda_device = device_config.cuda_device_id;
         let cuda_dir = gpu_runtime::cuda_runtime_dir(&self.runtime.app_data_dir);
 
         if job.model_version.starts_with("external:") {
@@ -1852,6 +1873,7 @@ impl FileProcessor for NativeQueueProcessor {
                 })
                 .unwrap_or(1.0);
             set_total(1)?;
+            crate::runtime_telemetry::mark_running_unknown(&job.model_version);
             let res = external_asr::transcribe_file(
                 &job.id,
                 audio_path,
@@ -1897,6 +1919,7 @@ impl FileProcessor for NativeQueueProcessor {
                 profile_path: None,
                 created_at_ms: now_ms(),
             };
+            crate::runtime_telemetry::record_last_run(&telemetry, telemetry_cuda_device);
             *self.runtime.last_run.lock().unwrap() = Some((
                 telemetry.backend.clone(),
                 telemetry.provider.clone(),
@@ -1929,6 +1952,7 @@ impl FileProcessor for NativeQueueProcessor {
                 })
                 .unwrap_or(1.0);
             set_total(1)?;
+            crate::runtime_telemetry::mark_running_unknown(variant.id());
             let res = sidecar_asr::transcribe_with_sidecar_cancellable(
                 &job.id,
                 &self.runtime.app_data_dir,
@@ -1985,6 +2009,7 @@ impl FileProcessor for NativeQueueProcessor {
                 profile_path: None,
                 created_at_ms: now_ms(),
             };
+            crate::runtime_telemetry::record_last_run(&telemetry, telemetry_cuda_device);
             *self.runtime.last_run.lock().unwrap() = Some((
                 telemetry.backend.clone(),
                 telemetry.provider.clone(),
@@ -2028,8 +2053,13 @@ impl FileProcessor for NativeQueueProcessor {
         drop(proc_slot);
         processor.set_phrase_recognition(self.phrase_recognition);
         processor.set_punctuation_mode(settings.punctuation);
+        crate::runtime_telemetry::mark_running(
+            variant.id(), "native-ort", processor.provider(), processor.device_name(),
+            processor.fallback_reason(), telemetry_cuda_device,
+        );
         let process_result = processor.process(job, set_total, emit, is_cancelled);
         if let Some(tel) = processor.take_last_telemetry() {
+            crate::runtime_telemetry::record_last_run(&tel, telemetry_cuda_device);
             *self.runtime.last_run.lock().unwrap() = Some((
                 tel.backend.clone(),
                 tel.provider.clone(),
@@ -2055,6 +2085,13 @@ impl FileProcessor for NativeQueueProcessor {
         let duration = process_result?;
         maybe_auto_copy_and_notify(&self.app, &self.store, &job.id, &settings);
         Ok(duration)
+        })();
+        match &result {
+            _ if is_cancelled().unwrap_or(false) => crate::runtime_telemetry::clear_activity(),
+            Err(error) => crate::runtime_telemetry::mark_unavailable(error),
+            Ok(_) => crate::runtime_telemetry::finish_run(),
+        }
+        result
     }
 }
 
@@ -2879,6 +2916,24 @@ fn start_live(
     let my_gen = live.generation.fetch_add(1, Ordering::Relaxed) + 1;
     let runtime_for_live = app.state::<WorkstationRuntime>().inner().clone();
     let inference_thread = std::thread::spawn(move || {
+        struct TelemetryRun<'a> {
+            error: &'a Mutex<Option<String>>,
+            store: &'a Mutex<Store>,
+            id: &'a str,
+        }
+        impl Drop for TelemetryRun<'_> {
+            fn drop(&mut self) {
+                if self.store.lock().ok().and_then(|store| store.is_cancelled(self.id).ok()).unwrap_or(false) {
+                    crate::runtime_telemetry::clear_activity();
+                } else if let Some(error) = self.error.lock().ok().and_then(|error| error.clone()) {
+                    crate::runtime_telemetry::mark_unavailable(&error);
+                } else {
+                    crate::runtime_telemetry::finish_run();
+                }
+            }
+        }
+        crate::runtime_telemetry::begin_run(variant.id());
+        let _telemetry_run = TelemetryRun { error: &live_error, store: &store, id: &live_id };
         let log = |message: &str| {
             if let Some(path) = log_path.as_ref() {
                 debug_log(path, message);
@@ -2903,6 +2958,7 @@ fn start_live(
         log("model load begin");
         let load_started = std::time::Instant::now();
         let device_cfg = runtime_for_live.device_config.lock().unwrap().clone();
+        let telemetry_cuda_device = device_cfg.cuda_device_id;
         let settings_snap = runtime_for_live.settings.lock().unwrap().clone();
         let cuda_dir = gpu_runtime::cuda_runtime_dir(&runtime_for_live.app_data_dir);
         let mut processor = match NativeFileProcessor::load_live_with_config(
@@ -2919,6 +2975,10 @@ fn start_live(
             }
         };
         processor.set_punctuation_mode(settings_snap.punctuation);
+        crate::runtime_telemetry::mark_running(
+            variant.id(), "native-ort", processor.provider(), processor.device_name(),
+            processor.fallback_reason(), telemetry_cuda_device,
+        );
         *runtime_for_live.last_run.lock().unwrap() = Some((
             "native-ort".to_string(),
             processor.provider().to_string(),
@@ -3593,6 +3653,7 @@ pub fn run() {
                 app.handle().clone(),
             );
             app.manage(runtime);
+            crate::runtime_telemetry::init();
             app.manage(inference);
             app.manage(CompareTask::default());
             worker.0.send(()).map_err(std::io::Error::other)?;
@@ -3639,6 +3700,7 @@ pub fn run() {
                             let _ = app.emit_to("main", "workstation-record-shortcut", ());
                         }
                         "tray_quit" => {
+                            crate::runtime_telemetry::shutdown();
                             sidecar_asr::shutdown_sidecar();
                             app.exit(0);
                         }
@@ -3662,6 +3724,7 @@ pub fn run() {
         })
         .on_window_event(|_window, event| {
             if let tauri::WindowEvent::Destroyed = event {
+                crate::runtime_telemetry::shutdown();
                 sidecar_asr::shutdown_sidecar();
             }
         })
@@ -3759,6 +3822,7 @@ pub fn run() {
             download_model,
             cancel_model_download,
             gpu_status,
+            runtime_telemetry,
             get_device_config,
             set_device_config,
             install_cuda_runtime,

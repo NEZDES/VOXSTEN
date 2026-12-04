@@ -7,16 +7,20 @@
    -----------
    --ui-font-base is the single source. `auto` is fluid with the window CSS
    width (CSS px already account for OS DPI, so no DPR math here):
-     1280×720 = 16px · 1920×1080 ≈ 18px · 2560×1440 ≈ 21px · 3840×2160 = 26px
+     1280×720 = 16px · 1920×1080 ≈ 19.4px · 2560×1440 ≈ 22.8px · 3840×2160 = 26px
    Manual factors pin 16px × factor. Every other token derives from it, so
-   controls, rail, capture strip, icons and type move together.
+   controls, rail, capture strip, icons and type move together. Growth is
+   anchored so the 1280 floor is still exactly 16px and the 26px cap is
+   reached around 3150px wide, keeping 1080p reading size up without a
+   second sizing layer.
 
    Do not add `transform: scale()` or `zoom` to the app; scale via these tokens.
    ========================================================================== */
 
 :root {
-	/* Auto: fluid with window width, clamped for readability. */
-	--ui-font-base: clamp(16px, calc(10px + 0.42vw), 26px);
+	/* Auto: fluid with window width, clamped for readability.
+	   1280 → 16px floor, 1920 → ≈19.4px, cap 26px near 3150px. */
+	--ui-font-base: clamp(16px, calc(9px + 0.54vw), 26px);
 	--ui-scale: 1;
 
 	--ui-font-xs: max(12px, calc(var(--ui-font-base) * 0.75));
@@ -88,7 +92,7 @@ html body .app-shell .home-workspace { max-width: min(100%, calc(var(--ui-font-b
 		--ui-control-sm: 38px;
 		--ui-icon-btn: 44px;
 		--ui-icon: 20px;
-		--ui-capture-height: max(146px, calc(var(--ui-font-base) * 9));
+		--ui-capture-height: max(188px, calc(var(--ui-font-base) * 11));
 		--ui-meter-max: 100%;
 	}
 }

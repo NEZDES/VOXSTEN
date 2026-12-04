@@ -1,5 +1,7 @@
 <script lang="ts">
 	import Icon from './Icon.svelte';
+	import { modelTitle } from './catalog-copy';
+	import { buildComputeStatus, type ComputeStatusInput } from './compute-status';
 
 	type Props = {
 		locale: 'ru' | 'en';
@@ -23,6 +25,12 @@
 		modelLabel?: string;
 		gpuLabel?: string;
 		gpuActive?: boolean;
+		/**
+		 * Live `runtime_telemetry` sample plus policy flags from the parent.
+		 * When present it replaces the legacy gpuLabel chip with the honest
+		 * status row; without it the legacy chip renders.
+		 */
+		runtimeStatus?: ComputeStatusInput;
 		micRms?: number;
 		systemRms?: number;
 		onrecord: () => void;
@@ -50,6 +58,7 @@
 		hasSession = false,
 		optionsOpen = false,
 		modelLabel = '', gpuLabel = '', gpuActive = false,
+		runtimeStatus,
 		micRms, systemRms,
 		onrecord = () => {},
 		onpause = () => {},
@@ -101,6 +110,10 @@
 		...(showSystem ? [{ name: systemLabel || t('Система', 'System'), aria: t('Уровень системы', 'System level'), rms: systemRms ?? systemLevel / 4 }] : [])
 	]);
 	let signalActive = $derived(recording && !paused && !finalizing);
+	/** Honest last-report status row; null keeps the legacy gpuLabel chip. */
+	let status = $derived(runtimeStatus ? buildComputeStatus(runtimeStatus, locale) : null);
+	let actualModel = $derived(runtimeStatus?.remote ? null : runtimeStatus?.telemetry?.active_model);
+	let hasActualModel = $derived(actualModel && (status?.state === 'running' || status?.state === 'last_run' || status?.state === 'loading') && status?.tone !== 'stale');
 </script>
 
 <section
@@ -138,8 +151,20 @@
 		</div>
 	</div>
 	<div class="engine-strip">
-		<span class="model-label" title={modelLabel}>{modelLabel || t('Модель не выбрана', 'No model selected')}</span>
-		<span class="gpu-label" class:accelerated={gpuActive} title={gpuLabel}><i aria-hidden="true"></i>{gpuLabel || 'GPU…'}</span>
+
+		<span class="model-label" title={`${t('Выбрано', 'Selected')}: ${modelLabel}${hasActualModel ? ` · ${t('Факт', 'Actual')}: ${actualModel}` : ''}`}><span class="model-prefix">{hasActualModel ? status?.state === 'last_run' ? t('Посл.', 'Last') : t('Модель', 'Active') : t('Выбрано', 'Selected')}</span><span class="model-name">{hasActualModel ? modelTitle(actualModel ?? '', locale, actualModel ?? '') : modelLabel || t('Модель не выбрана', 'No model selected')}</span></span>
+		<span class="compute-status" data-testid="compute-status" data-tone={status?.tone} title={status?.tooltip}>
+			{#if status}
+				<span class="chip mode">{status.mode}</span>
+				{#if status.hybrid}<span class="chip hybrid">{status.hybrid}</span>{/if}
+				{#if status.device}<span class="chip device">{status.device}</span>{/if}
+				<span class="chip memory">{status.memory}</span>
+				<span class="chip load">{status.load}</span>
+				<span class="chip ram">{status.ram}</span>
+			{:else}
+				<span class="gpu-label" class:accelerated={gpuActive} title={gpuLabel}><i aria-hidden="true"></i>{gpuLabel || 'GPU…'}</span>
+			{/if}
+		</span>
 		{#if state !== 'idle'}<button type="button" class="transcript-link" aria-label={openLabel} onclick={onopen} disabled={!hasSession || busy}><Icon name="file" size={14}/><span>{t('К текущей расшифровке', 'Current transcript')}</span></button>{/if}
 	</div>
 </section>
@@ -298,7 +323,7 @@
 		align-items: center;
 		gap: var(--ui-space-2, .5rem);
 		min-width: 0;
-		height: var(--ui-space-6, 1.5rem);
+		min-height: var(--ui-space-6, 1.5rem);
 		box-sizing: border-box;
 		padding: 0 var(--ui-space-2, .625rem);
 		background: var(--surface);
@@ -313,12 +338,62 @@
 		font: 500 var(--ui-font-xs, .625rem)/1 var(--mono);
 		color: var(--muted);
 	}
-	.model-label { flex: 1 1 auto; }
-	.model-label::before { content: 'ASR'; margin-right: var(--ui-space-1, .4375rem); color: var(--muted-2); font-size: var(--ui-font-xs, .5625rem); letter-spacing: .08em; }
+	.model-label { flex: 1 1 auto; display: inline-flex; align-items: center; gap: var(--ui-space-1, .375rem); }
+	.model-prefix { flex: none; color: var(--muted-2); font-size: var(--ui-font-xs, .5625rem); letter-spacing: .08em; text-transform: uppercase; }
+	.model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.gpu-label { flex: 0 0 auto; display: inline-flex; align-items: center; gap: var(--ui-space-1, .375rem); max-width: 42%; }
 	.gpu-label i { width: clamp(4px, .4vw, 6px); height: clamp(4px, .4vw, 6px); flex: none; border-radius: 50%; background: var(--muted-2); }
 	.gpu-label.accelerated { color: var(--text); }
 	.gpu-label.accelerated i { background: var(--accent-bright); }
+	/* Honest compute status (replaces the legacy gpuLabel chip when a
+	   runtimeStatus snapshot is supplied): last-report provider/device/VRAM
+	   plus explicit n/a for load and RAM — no fabricated live values.
+	   Chips shrink with ellipsis so the row stays one line on desktop and the
+	   transcript link is never pushed out of the shell slot. */
+	.compute-status {
+		flex: 0 1 auto;
+		min-width: 0;
+		display: inline-flex;
+		align-items: center;
+		gap: var(--ui-space-2, .375rem);
+		overflow: hidden;
+		font: 500 var(--ui-font-xs, .625rem)/1 var(--mono);
+		color: var(--muted);
+	}
+	/* Tone dot only exists when a snapshot status is rendered (legacy chip
+	   keeps its own dot). */
+	.compute-status[data-tone]::before {
+		content: '';
+		width: clamp(4px, .4vw, 6px);
+		height: clamp(4px, .4vw, 6px);
+		flex: none;
+		border-radius: 50%;
+		background: var(--muted-2);
+	}
+	.compute-status .chip {
+		flex: 0 1 auto;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.compute-status .chip + .chip::before {
+		content: '·';
+		margin-right: var(--ui-space-1, .3125rem);
+		color: var(--muted-2);
+	}
+	.compute-status[data-tone='active'] { color: var(--text); }
+	.compute-status[data-tone='active']::before { background: var(--accent-bright); }
+	.compute-status[data-tone='ready']::before { background: var(--ok); }
+	.compute-status[data-tone='fallback'] { color: var(--warn-text); }
+	.compute-status[data-tone='fallback']::before { background: var(--warn); }
+	.compute-status[data-tone='cpu']::before { background: var(--muted); }
+	.compute-status[data-tone='idle']::before { background: var(--muted-2); }
+	.compute-status[data-tone='stale'] { color: var(--warn-text); }
+	.compute-status[data-tone='stale']::before { background: var(--warn); }
+	/* Legacy gpuLabel path keeps its original width cap (was 42% of the strip). */
+	.compute-status:not([data-tone]) { max-width: 42%; }
+	.compute-status:not([data-tone]) .gpu-label { max-width: 100%; }
 	.transcript-link {
 		flex: 0 0 auto;
 		display: inline-flex;
@@ -350,9 +425,15 @@
 		.transport-actions { flex: 0 0 auto; margin-left: auto; }
 		.transport-btn { height: var(--ui-control, var(--control, 2.75rem)); padding: 0 var(--ui-space-2, .5625rem); font-size: var(--ui-font-xs, .6875rem); }
 		.transport-btn.settings, .transport-btn.pause { width: var(--ui-control, var(--control, 2.75rem)); padding: 0; }
-		.engine-strip { height: var(--ui-space-6, 1.375rem); padding: 0 var(--ui-space-2, .5rem); gap: var(--ui-space-2, .375rem); }
-		.model-label, .gpu-label { font-size: var(--ui-font-xs, .5625rem); }
+		/* Mobile only: the status row is allowed to wrap to a second line.
+		   min-height (not height) keeps the wrapped row from being clipped;
+		   if the shell slot clips it, --ui-capture-height needs +1 line here. */
+		.engine-strip { min-height: var(--ui-space-6, 1.375rem); height: auto; flex-wrap: wrap; row-gap: var(--ui-space-1, .25rem); gap: var(--ui-space-1, .375rem) var(--ui-space-2, .375rem); padding: var(--ui-space-1, .25rem) var(--ui-space-2, .5rem); }
+		.model-label, .gpu-label, .compute-status { font-size: var(--ui-font-xs, .5625rem); }
 		.gpu-label { max-width: 38%; }
+		.compute-status:not([data-tone]) { max-width: 38%; }
+		.compute-status[data-tone] { flex: 1 1 100%; flex-wrap: wrap; overflow: visible; line-height: 1.4; gap: 2px var(--ui-space-2); }
+		.compute-status[data-tone] .chip { flex: 0 0 auto; max-width: 100%; }
 		.transcript-link span { display: none; }
 	}
 	@media(max-width: 420px) {

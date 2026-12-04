@@ -103,6 +103,86 @@ describe('CaptureBar', () => {
 		expect(screen.getByText('CUDA · RTX')).toBeInTheDocument();
 	});
 
+	it('runtime status row: live CPU/GPU/RAM/VRAM with explicit selected model', () => {
+		render(CaptureBar, {
+			...base,
+			modelLabel: 'GigaAM v3 · INT8',
+			runtimeStatus: {
+				telemetry: {
+					sampled_at_ms: Date.now(),
+					cpu_utilization_percent: 34,
+					process_ram_mb: 820,
+					gpu_utilization_percent: 12,
+					gpu_vram_used_mb: 4112,
+					gpu_vram_total_mb: 12288,
+					gpu_device: 'NVIDIA GeForce RTX 4070',
+					selected_mode: 'auto',
+					selected_model: 'GigaAM v3 · INT8',
+					active_model: 'GigaAM v3 · INT8',
+					execution_provider: 'CUDAExecutionProvider',
+					execution_backend: 'onnx',
+					execution_device: 'NVIDIA GeForce RTX 4070',
+					hybrid_execution: true,
+					vad_provider: 'CPUExecutionProvider',
+					fallback_reason: null,
+					execution_state: 'last_run'
+				}
+			}
+		});
+		const status = screen.getByTestId('compute-status');
+		expect(status).toHaveAttribute('data-tone', 'active');
+		expect(status).toHaveTextContent('CUDA · посл.');
+		expect(status).toHaveTextContent('CUDA ASR · CPU VAD');
+		expect(status).toHaveTextContent('RTX 4070');
+		expect(status).toHaveTextContent('VRAM 4112/12288 МБ');
+		expect(status).toHaveTextContent('CPU 34% · GPU 12%');
+		expect(status).toHaveTextContent('RAM 820 МБ');
+		expect(status.title).toContain('не приложение');
+		expect(status.title).toContain('не текущая сессия');
+		// Actual last-run model is visible; selected model remains explicitly labelled in the tooltip.
+		expect(screen.getByText('Посл.')).toBeInTheDocument();
+		expect(document.querySelector('.model-label')).toHaveAttribute('title', expect.stringContaining('Выбрано: GigaAM v3 · INT8'));
+		expect(document.querySelector('.gpu-label')).toBeNull();
+		expect(screen.getByText('GigaAM v3 · INT8')).toBeInTheDocument();
+	});
+
+	it('runtime status in remote mode never prints local GPU numbers', () => {
+		render(CaptureBar, {
+			...base,
+			runtimeStatus: {
+				remote: true,
+				telemetry: {
+					sampled_at_ms: Date.now(),
+					cpu_utilization_percent: 34,
+					process_ram_mb: 820,
+					gpu_utilization_percent: 12,
+					gpu_vram_used_mb: 4112,
+					gpu_vram_total_mb: 12288,
+					gpu_device: 'NVIDIA GeForce RTX 4070',
+					selected_mode: 'auto',
+					selected_model: 'GigaAM v3 · INT8',
+					active_model: 'GigaAM v3 · INT8',
+					execution_provider: 'CUDAExecutionProvider',
+					execution_backend: 'onnx',
+					execution_device: 'NVIDIA GeForce RTX 4070',
+					hybrid_execution: true,
+					vad_provider: 'CPUExecutionProvider',
+					fallback_reason: null,
+					execution_state: 'running'
+				}
+			}
+		});
+		const status = screen.getByTestId('compute-status');
+		expect(status).toHaveAttribute('data-tone', 'remote');
+		expect(status).toHaveTextContent('Внешний ASR');
+		expect(status).toHaveTextContent('VRAM н/д');
+		expect(status).toHaveTextContent('Нагрузка н/д');
+		expect(status).toHaveTextContent('RAM н/д');
+		expect(status.textContent).not.toContain('4112');
+		expect(status.textContent).not.toContain('RTX 4070');
+		expect(status.textContent).not.toContain('CPU 34%');
+	});
+
 	it('options trigger exposes popover wiring and delegates clicks', async () => {
 		const onoptions = vi.fn();
 		render(CaptureBar, { ...base, optionsOpen: true, onoptions });

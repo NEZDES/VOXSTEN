@@ -66,6 +66,7 @@ function mockBackend(options: { installed?: boolean; items?: Item[] } = {}) {
 			case 'model_status': return { installed, downloading: false, downloaded_bytes: 0, total_bytes: 227_222_878, error: null };
 			case 'list_microphones': return ['Test microphone'];
 			case 'live_status': return null;
+			case 'runtime_telemetry': return null;
 			case 'get_segments': return [{ id: 'tx-1:0', index: 0, start_seconds: 1.25, end_seconds: 2.5, text: 'Проверочный текст', source_track: 'file' }];
 			case 'session_audio_files': return [];
 			default: return undefined;
@@ -1092,6 +1093,41 @@ describe('GigaAM page', () => {
 			format: 'md',
 			path: 'C:\\exports\\call.md',
 		})));
+	});
+
+	it('drives the capture strip from runtime_telemetry, not the last GPU report', async () => {
+		mockBackend();
+		const backend = invoke.getMockImplementation()!;
+		invoke.mockImplementation(async (command: string, ...args: unknown[]) => {
+			if (command === 'runtime_telemetry') return {
+				sampled_at_ms: Date.now(),
+				cpu_utilization_percent: 34,
+				process_ram_mb: 820,
+				gpu_utilization_percent: 12,
+				gpu_vram_used_mb: 4112,
+				gpu_vram_total_mb: 12288,
+				gpu_device: 'NVIDIA GeForce RTX 4070',
+				selected_mode: 'auto',
+				selected_model: 'GigaAM v3 CTC · INT8',
+				active_model: 'GigaAM v3 CTC · INT8',
+				execution_provider: 'CUDAExecutionProvider',
+				execution_backend: 'onnx',
+				execution_device: 'NVIDIA GeForce RTX 4070',
+				hybrid_execution: true,
+				vad_provider: 'CPUExecutionProvider',
+				fallback_reason: null,
+				execution_state: 'running'
+			};
+			return backend(command, ...args);
+		});
+		render(Page);
+		const status = await screen.findByTestId('compute-status');
+		await waitFor(() => expect(status).toHaveTextContent('CPU 34%'));
+		expect(status).toHaveTextContent('GPU 12%');
+		expect(status).toHaveTextContent('RAM 820 МБ');
+		expect(status).toHaveTextContent('VRAM 4112/12288 МБ');
+		expect(status).toHaveTextContent('CUDA ASR · CPU VAD');
+		expect(status).toHaveAttribute('data-tone', 'active');
 	});
 
 	it('keeps GPU telemetry available in runtime settings', async () => {

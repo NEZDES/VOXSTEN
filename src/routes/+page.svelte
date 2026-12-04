@@ -6,6 +6,8 @@
 	import { open, save } from '@tauri-apps/plugin-dialog';
 	import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
 	import { isTauriRuntime } from '#lib/runtime.ts';
+	import type { RuntimeTelemetry } from '#lib/contracts.ts';
+	import { createRuntimeTelemetryPoller } from '#lib/ui/runtime-telemetry.ts';
 	import { groupSentenceSegments } from '#lib/sentence-groups.ts';
 	import { recordingCount } from '#lib/ui/plural.ts';
 	import Dropdown from '#lib/Dropdown.svelte';
@@ -407,6 +409,8 @@
 	};
 
 	let gpuStatus = $state<GpuStatusReport | null>(null);
+	/** Live cached sampler snapshot for the capture strip; gpuStatus stays Settings-only. */
+	let runtimeTelemetry = $state<RuntimeTelemetry | null>(null);
 	let deviceConfig = $state<DeviceConfig>({
 		mode: 'auto',
 		preferred_gpu: 'auto',
@@ -473,19 +477,6 @@
 	let timelineFilter = $state<'all' | 'decisions'>('all');
 
 
-	function providerBadgeLabel(status: GpuStatusReport | null): string {
-		if (!status) return 'GPU…';
-		const dev = status.active_device || status.gpus[0]?.name || '';
-		const shortDev = dev.replace('NVIDIA GeForce ', '').trim();
-		const prov = status.active_provider;
-		if (prov === 'CUDAExecutionProvider') return `${shortDev || 'GPU'} · CUDA`;
-		if (prov === 'DmlExecutionProvider') return `${shortDev || 'GPU'} · DirectML`;
-		if (prov === 'CPUExecutionProvider') return status.fallback_reason ? 'CPU (Fallback)' : 'CPU';
-		if (status.config.mode === 'cpu_only') return 'CPU (Forced)';
-		if (status.cuda_available_now) return `${shortDev || 'GPU'} · CUDA ready`;
-		if (status.directml_available_now) return `${shortDev || 'GPU'} · DirectML ready`;
-		return 'CPU';
-	}
 	async function refreshWorkstationState() {
 		if (browserMode) return;
 		void refreshAsrCatalog();
@@ -1962,6 +1953,14 @@
 		};
 		void refresh();
 		void refreshWorkstationState();
+		// Capture-strip telemetry: one cached sampler poll, never gpu_status/probes.
+		// Hidden windows pause; remote ASR disables it; stop() drops late writes.
+		const telemetryPoller = createRuntimeTelemetryPoller({
+			fetch: () => invoke<RuntimeTelemetry | null>('runtime_telemetry'),
+			onSample: (sample) => { runtimeTelemetry = sample; },
+			isEnabled: () => !browserMode && !externalStt.enabled
+		});
+		telemetryPoller.start();
 		const unlistenShortcut = listen('workstation-record-shortcut', onRecordShortcut).catch(() => undefined);
 		const unlistenTrayCapture = listen('tray-open-capture', () => openRecordPanel()).catch(() => undefined);
 		const unlistenProcessExit = listen<{ id: string; message: string }>('live-process-exited', (event) => {
@@ -2047,7 +2046,7 @@
 				void enqueue(event.payload.paths.filter(supportedMediaName), node?.kind === 'folder' ? node.id : node?.parent_id ?? null);
 			}
 		});
-		return () => { window.clearInterval(interval); window.clearInterval(liveInterval); void unlisten.then((stop) => stop()); void unlistenUpload.then((stop) => stop()); void unlistenShortcut.then((stop) => stop?.()); void unlistenTrayCapture.then((stop) => stop?.()); void unlistenProcessExit.then((stop) => stop?.()); void unlistenFinished.then((stop) => stop?.()); };
+		return () => { telemetryPoller.stop(); window.clearInterval(interval); window.clearInterval(liveInterval); void unlisten.then((stop) => stop()); void unlistenUpload.then((stop) => stop()); void unlistenShortcut.then((stop) => stop?.()); void unlistenTrayCapture.then((stop) => stop?.()); void unlistenProcessExit.then((stop) => stop?.()); void unlistenFinished.then((stop) => stop?.()); };
 	});
 	function switchInspector(tab: 'text' | 'summary' | 'proofread' | 'notes') {
 		inspectorTab = tab;
@@ -2135,8 +2134,7 @@
 		<div class="topbar-center">
 			<CaptureBar {locale} {recording} {paused} {finalizing} {busy}
 				modelLabel={browserMode ? (locale === 'ru' ? 'Распознавание на сервере' : 'Server recognition') : externalStt.enabled ? externalStt.model : selectedCaptureModelLabel}
-				gpuLabel={browserMode || externalStt.enabled ? (locale === 'ru' ? 'Внешний ASR' : 'Remote ASR') : providerBadgeLabel(gpuStatus)}
-				gpuActive={Boolean(!browserMode && !externalStt.enabled && (gpuStatus?.active_provider?.includes('CUDA') || gpuStatus?.active_provider?.includes('Dml') || (!gpuStatus?.active_provider && deviceConfig.mode !== 'cpu_only' && (gpuStatus?.cuda_available_now || gpuStatus?.directml_available_now))))}
+				runtimeStatus={{ telemetry: runtimeTelemetry, cpuOnly: deviceConfig.mode === 'cpu_only', remote: browserMode || externalStt.enabled }}
 				elapsedMs={recording ? Math.max(0, paused ? pausedElapsed : uiNow - liveStarted) : finalizing ? pausedElapsed : 0}
 				micLevel={Math.min(1, micLevel * 4)} systemLevel={Math.min(1, systemLevel * 4)} micRms={micLevel} systemRms={systemLevel} {showMicrophone} showSystem={sourceHasSystem(liveSource) || sourceUsesApplication(liveSource)}
 				sourceLabel={captureSourceLabel(liveSource, locale) + (appSource && captureApp ? ` · ${captureApp.name}` : '')}

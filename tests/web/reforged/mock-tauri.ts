@@ -544,6 +544,26 @@ export async function installReforgedMock(page: Page, options: MockOptions = {})
 							return comparisonReport(String(args.id));
 						case 'gpu_status':
 							return gpuStatus();
+						case 'runtime_telemetry':
+							return {
+								sampled_at_ms: Date.now(),
+								cpu_utilization_percent: 18.4,
+								process_ram_mb: 742,
+								gpu_utilization_percent: 37,
+								gpu_vram_used_mb: 1024,
+								gpu_vram_total_mb: 12288,
+								gpu_device: locale() === 'ru' ? 'GPU · демо' : 'Demo GPU',
+								selected_mode: 'auto',
+								selected_model: 'v3_e2e_ctc.int8',
+								active_model: null,
+								execution_provider: 'CUDAExecutionProvider',
+								execution_backend: 'onnx',
+								execution_device: locale() === 'ru' ? 'GPU · демо' : 'Demo GPU',
+								hybrid_execution: false,
+								vad_provider: 'CPUExecutionProvider',
+								fallback_reason: null,
+								execution_state: 'idle'
+							};
 						case 'get_device_config':
 							return gpuStatus().config;
 						case 'set_device_config':
