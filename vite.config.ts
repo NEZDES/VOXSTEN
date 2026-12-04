@@ -5,7 +5,7 @@ import { defineConfig } from 'vitest/config';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
-const packageVersion = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
+const { version: packageVersion, releaseName } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 const now = new Date();
 const buildDate = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
 let localBuildNumber = '0';
@@ -19,6 +19,7 @@ const buildNumber = process.env.GITHUB_RUN_NUMBER ?? process.env.BUILD_NUMBER ??
 export default defineConfig({
 	define: {
 		__APP_VERSION__: JSON.stringify(packageVersion),
+		__APP_EDITION__: JSON.stringify(releaseName),
 		__BUILD_ID__: JSON.stringify(`${buildDate}-${buildNumber}`)
 	},
 	plugins: [

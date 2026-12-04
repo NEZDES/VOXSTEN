@@ -30,7 +30,7 @@
 		<div class="rail-preferences">
 			<button aria-label={tr('Сменить язык', 'Change language')} title={tr('Сменить язык', 'Change language')} onclick={() => onlocale(locale === 'ru' ? 'en' : 'ru')}><Icon name="globe" size={15}/><span>{locale.toUpperCase()}</span></button>
 			<button class="theme-action" aria-label={tr('Сменить тему', 'Change theme')} title={tr('Сменить тему', 'Change theme')} onclick={ontheme}><Icon name={theme === 'light' ? 'sun' : theme === 'system' ? 'monitor' : 'moon'} size={16}/></button>
-			<span class="rail-version">{__APP_VERSION__}</span>
+			<span class="rail-version" aria-label={`${__APP_VERSION__} ${__APP_EDITION__}`}>{__APP_VERSION__}<br />{__APP_EDITION__}</span>
 		</div>
 	</div>
 </aside>
@@ -127,7 +127,7 @@
 	}
 	.rail-preferences button:hover { color: var(--text); background: var(--surface-3); }
 	.rail-preferences button.theme-action { border-color: transparent; padding: 0 7px; }
-	.rail-version { margin-left: auto; color: var(--muted-2); font: 500 9px/1 var(--mono); font-variant-numeric: tabular-nums; }
+	.rail-version { margin-left: auto; color: var(--muted-2); font: 500 9px/1.3 var(--mono); font-variant-numeric: tabular-nums; text-align: right; }
 
 	.rail-nav button:focus-visible,
 	.rail-settings:focus-visible,

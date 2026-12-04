@@ -115,7 +115,7 @@
 				{#each tracks as track (track.aria)}
 					<div class="signal-meter" role="meter" aria-label={track.aria} aria-valuemin="-60" aria-valuemax="0" aria-valuenow={signalActive ? Math.round(db(track.rms)) : -60} aria-valuetext={signalActive && track.rms > 0 ? `${Math.round(db(track.rms))} dBFS` : '−∞ dBFS'}>
 						<span class="track-name">{track.name}</span>
-						<span class="signal-track" aria-hidden="true"><i style={`--signal:${signalActive ? (db(track.rms) + 60) / 60 : 0}`}></i></span>
+						<span class="signal-track" aria-hidden="true">{#each Array(24) as _, index}<i class:lit={signalActive && index < Math.round((db(track.rms) + 60) / 60 * 24)} class:warm={index >= 19 && index < 22} class:hot={index >= 22}></i>{/each}</span>
 						<span class="decibels" aria-hidden="true">{signalActive && track.rms > 0 ? `${Math.round(db(track.rms))}` : '−∞'} <small>dB</small></span>
 					</div>
 				{/each}
@@ -237,9 +237,11 @@
 		min-width: 0;
 	}
 	.track-name { font: 600 9px/1.2 var(--mono); letter-spacing: .05em; text-transform: uppercase; color: var(--muted-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-	.signal-track { position: relative; height: 6px; min-width: 0; background: var(--display-bg); border: 1px solid var(--display-border); border-radius: 1px; overflow: hidden; }
-	.signal-track i { position: absolute; inset: 0 auto 0 0; width: calc(var(--signal, 0) * 100%); background: var(--accent); box-shadow: 0 0 6px rgb(143 36 69 / 45%); }
-	.capture-bar[data-state="paused"] .signal-track i { background: #c9a227; box-shadow: none; }
+	.signal-track { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); gap: 2px; height: 6px; min-width: 0; background: var(--display-bg); border: 1px solid var(--display-border); border-radius: 1px; overflow: hidden; }
+	.signal-track i { background: var(--display-border); }
+	.signal-track i.lit { background: var(--accent); }
+	.signal-track i.lit.warm { background: #c9a227; }
+	.signal-track i.lit.hot { background: #d2486d; }
 	.decibels { font: 600 9px/1 var(--mono); text-align: right; color: var(--display-muted); font-variant-numeric: tabular-nums; }
 	.decibels small { color: var(--muted-2); font-size: 8px; }
 

@@ -37,6 +37,8 @@ describe('CaptureBar', () => {
 		expect(screen.getByRole('button', { name: 'Записать' })).toBeEnabled();
 		expect(screen.getAllByRole('meter')).toHaveLength(2);
 		for (const meter of screen.getAllByRole('meter')) expect(meter).toHaveAttribute('aria-valuenow', '-60');
+		expect(bar.querySelectorAll('.signal-track i')).toHaveLength(48);
+		expect(bar.querySelectorAll('.signal-track i.lit')).toHaveLength(0);
 	});
 
 	it('recording: timer, labelled track levels and transport actions', () => {
@@ -64,6 +66,8 @@ describe('CaptureBar', () => {
 		expect(screen.getByRole('button', { name: 'Остановить запись' })).toBeEnabled();
 		expect(screen.getByRole('button', { name: 'К тексту' })).toBeEnabled();
 		expect(screen.getByRole('button', { name: 'Параметры записи' })).toBeDisabled();
+		expect(screen.getByRole('meter', { name: 'Уровень микрофона' }).querySelectorAll('i.lit')).toHaveLength(16);
+		expect(screen.getByRole('meter', { name: 'Уровень системы' }).querySelectorAll('i.lit')).toHaveLength(22);
 	});
 
 	it('paused: resume replaces pause and the timer stays readable', () => {
@@ -71,6 +75,7 @@ describe('CaptureBar', () => {
 		expect(screen.getByTestId('capture-bar')).toHaveAttribute('data-state', 'paused');
 		expect(screen.getByRole('status')).toHaveTextContent('Пауза');
 		expect(screen.getByText('00:00:12')).toBeInTheDocument();
+		expect(screen.getByTestId('capture-bar').querySelectorAll('.signal-track i.lit')).toHaveLength(0);
 		for (const meter of screen.getAllByRole('meter')) expect(meter).toHaveAttribute('aria-valuenow', '-60');
 		expect(screen.getByRole('button', { name: 'Продолжить' })).toBeEnabled();
 		expect(screen.queryByRole('button', { name: 'Пауза' })).not.toBeInTheDocument();

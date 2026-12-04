@@ -38,3 +38,17 @@ it('does not write a file when the save dialog is dismissed', async () => {
 	expect(save).toHaveBeenCalledOnce();
 	expect(writeTextFile).not.toHaveBeenCalled();
 });
+
+it('keeps technical metrics collapsed by default without hiding the transcripts', async () => {
+	showSavedComparison();
+	const cards = await screen.findAllByRole('article');
+	const board = document.querySelector<HTMLDetailsElement>('details.metric-board')!;
+	expect(board).not.toHaveAttribute('open');
+	for (const card of cards) {
+		expect(card.querySelector('details.channel-technical')).not.toHaveAttribute('open');
+		expect(card.querySelector('.transcript')).toBeVisible();
+	}
+	// jsdom does not implement a browser's native details-toggle action.
+	board.open = true;
+	expect(within(board).getByRole('table')).toBeVisible();
+});

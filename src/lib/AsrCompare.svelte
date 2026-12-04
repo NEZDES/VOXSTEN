@@ -297,11 +297,11 @@
 			</div>
 
 			{#if report.runs.length >= 2}
-				<section class="metric-board" aria-label={tr('Технические метрики', 'Technical metrics')}>
-					<div class="block-head">
+				<details class="metric-board" aria-label={tr('Технические метрики', 'Technical metrics')}>
+					<summary class="block-head">
 						<h4>{tr('Технические метрики', 'Technical metrics')}</h4>
 						<span class="block-note">{tr('по столбцам моделей', 'by model column')}</span>
-					</div>
+					</summary>
 					<div class="matrix-wrap">
 						<table class="matrix">
 							<caption class="sr-only">{tr('Сводка метрик по моделям', 'Metric summary by model')}</caption>
@@ -329,7 +329,7 @@
 						{tr('Меньше — лучше для WER, CER и RTF.', 'Lower is better for WER, CER and RTF.')}
 						{#if hasGaps}{tr(' Прочерк означает, что метрика недоступна.', ' A dash means the metric is unavailable.')}{/if}
 					</p>
-				</section>
+				</details>
 			{/if}
 
 			<div class="results-head">
@@ -362,14 +362,17 @@
 							</div>
 						</header>
 
-						<div class="channel-metrics">
+						<details class="channel-technical run-details">
+							<summary>{tr('Технические метрики', 'Technical metrics')}</summary>
+							<div class="channel-metrics">
 							{#each channelMetrics(run) as metric (metric.label)}
 								<div class="metric">
 									<span class="metric-label">{metric.label}</span>
 									<strong class="metric-value" class:missing={metric.missing}>{metric.value}</strong>
 								</div>
 							{/each}
-						</div>
+							</div>
+						</details>
 
 						<div class="transcript">
 							<p class="transcript-label">{tr('Текст', 'Text')}</p>
@@ -630,6 +633,13 @@
 	.metric-board { min-width: 0; border: 1px solid var(--border, #3b3b3b); border-radius: var(--radius-md, 5px); background: var(--surface-2, #191919); overflow: hidden; }
 	.block-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 6px 9px; border-bottom: 1px solid var(--border, #3b3b3b); }
 	.block-head h4 { margin: 0; color: var(--text, #ededed); font: 600 10.5px var(--sans, "Segoe UI", sans-serif); letter-spacing: 0.02em; }
+	.metric-board > summary { cursor: pointer; list-style: none; min-height: 32px; box-sizing: border-box; align-items: center; }
+	.metric-board > summary::-webkit-details-marker { display: none; }
+	.metric-board > summary::before { content: ''; width: 4px; height: 4px; flex: none; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); }
+	.metric-board[open] > summary::before { transform: rotate(45deg); }
+	.metric-board > summary h4 { flex: 1; }
+	.metric-board:not([open]) > summary { border-bottom: 0; }
+	.channel-technical { margin-top: 0; }
 	.block-note { color: var(--muted, #b0b0b0); font: 500 9px var(--mono, Consolas, monospace); letter-spacing: 0.08em; text-transform: uppercase; }
 	.matrix-wrap { overflow-x: auto; }
 	.matrix { width: 100%; min-width: 27rem; border-collapse: collapse; font-size: 11px; }
