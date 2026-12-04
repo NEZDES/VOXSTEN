@@ -1,9 +1,9 @@
 use std::{
     f32::consts::PI,
     fs,
-    io::Seek,
-    path::{Path, PathBuf},
-    time::{Duration, Instant},
+    io::{Seek, SeekFrom, Write},
+    path::{Component, Path, PathBuf},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use std::convert::TryInto;
 use webm_iterable::{matroska_spec::{EbmlTag, Master, MatroskaSpec, SimpleBlock}, WebmIterator};
@@ -465,6 +465,45 @@ mod baseline_fixture_tests {
         assert!(load_wav(&path).is_err());
     }
 
+    /// Regression for routing real Ogg/Opus bytes through the shared streaming
+    /// decoder. Covers both the import path (`load_media`, 16 kHz) and the
+    /// compact/export path (`decode_mono_48k`, 48 kHz) that Symphonia cannot
+    /// handle because it ships no Opus codec.
+    #[test]
+    fn ogg_opus_import_and_compact_decode_roundtrip_actual_bytes() {
+        let dir = std::env::temp_dir().join(format!("gigaam-ogg-import-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tone.opus");
+        let input: Vec<f32> = (0..48_000)
+            .map(|i| (2.0 * PI * 440.0 * i as f32 / 48_000.0).sin() * 0.25)
+            .collect();
+        crate::live::encode_mono_48k(&input, &path, crate::live::ArchiveFormat::Ogg).unwrap();
+
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(&bytes[..4], b"OggS");
+        assert!(bytes.windows(8).any(|window| window == b"OpusHead"));
+        assert!(
+            bytes.len() < 12_000,
+            "compact archive: {} bytes",
+            bytes.len()
+        );
+
+        // Import path: load_media must decode the Opus bytes Symphonia can't.
+        let (mono16k, duration) = load_media(&path).unwrap();
+        assert_eq!(duration, Duration::from_secs(1));
+        assert_eq!(mono16k.len(), 16_000);
+        assert!(mono16k.iter().all(|sample| sample.is_finite()));
+
+        // Compact/export path: decode_mono_48k must decode at 48 kHz.
+        let mono48k = decode_mono_48k(&path).unwrap();
+        assert_eq!(mono48k.len(), 48_000);
+        let rms = (mono48k.iter().map(|s| s * s).sum::<f32>() / mono48k.len() as f32).sqrt();
+        assert!(rms > 0.05, "decoded RMS {rms} too low");
+
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(&dir).unwrap();
+    }
+
     #[test]
     #[ignore = "requires a local Yandex Telemost WebM fixture"]
     fn production_decoder_reads_telemost_webm_without_ffmpeg() {
@@ -512,9 +551,31 @@ fn load_pcm_wav(path: &Path) -> Result<(Vec<f32>, Duration)> {
     Ok((resample(mono, spec.sample_rate as usize)?, duration))
 }
 
+/// Stream any container through the shared block decoder and resample to
+/// 48 kHz. Reuses `OpusBlockSource` for Ogg/Opus and `WebmOpusBlockSource`
+/// for WebM, both of which Symphonia cannot decode.
+fn decode_streamed_48k(path: &Path) -> Result<Vec<f32>> {
+    let mut source = crate::streaming::open_audio_blocks(path)?;
+    let mut resampler = crate::streaming::BlockResampler::new(source.sample_rate(), 48_000)?;
+    let mut mono = Vec::new();
+    while let Some(block) = source.next_block()? {
+        mono.extend(resampler.push(&block)?);
+    }
+    mono.extend(resampler.finish()?);
+    if mono.is_empty() {
+        bail!("media contained no decodable audio");
+    }
+    Ok(mono)
+}
+
 fn load_media(path: &Path) -> Result<(Vec<f32>, Duration)> {
     if path.extension().and_then(|value| value.to_str()).is_some_and(|value| value.eq_ignore_ascii_case("webm")) {
         return load_webm_opus_for_stream(path);
+    }
+    if crate::streaming::is_ogg_opus(path) {
+        let mono = decode_streamed_48k(path)?;
+        let duration = Duration::from_secs_f64(mono.len() as f64 / 48_000.0);
+        return Ok((resample(mono, 48_000)?, duration));
     }
     let file = Box::new(fs::File::open(path)?);
     let stream = MediaSourceStream::new(file, Default::default());
@@ -642,6 +703,11 @@ pub(crate) fn resample_to(
 /// Decode any media file into mono 48 kHz f32, reusing the file-pipeline
 /// decoding and resampling. Used for mixing archived live tracks.
 pub(crate) fn decode_mono_48k(path: &Path) -> Result<Vec<f32>> {
+    // Ogg/Opus (the compact archive format) has no Symphonia codec; decode it
+    // through the shared streaming Opus path instead.
+    if crate::streaming::is_ogg_opus(path) {
+        return decode_streamed_48k(path);
+    }
     let file = Box::new(fs::File::open(path)?);
     let stream = MediaSourceStream::new(file, Default::default());
     let mut hint = Hint::new();
@@ -725,7 +791,7 @@ pub(crate) fn mix_mono_48k_to_raw(inputs: &[(PathBuf, f64)], output: &Path) -> R
             .collect::<std::io::Result<_>>()?;
         let offsets: Vec<usize> = converted
             .iter()
-            .map(|(_, offset)| (*offset).max(0.0) as usize * 48_000)
+            .map(|(_, offset)| ((*offset).max(0.0) * 48_000.0) as usize)
             .collect();
         let mut output = BufWriter::new(fs::File::create(output)?);
         let mut blocks = vec![vec![0.0_f32; 16_384]; readers.len()];
@@ -1064,17 +1130,17 @@ impl LiveScanner {
         &self.samples_16k
     }
 
-    /// Live capture: sync with the current capture buffer (`base_in` is its
-    /// absolute base). Capture buffers are cumulative, so only the span after
-    /// `fed_in` is new.
+    /// Append a live capture slice starting at absolute input index `base_in`.
+    /// The slice may overlap already fed input or contain only the new tail.
+    /// Its start is NOT an eviction boundary for this scanner: resampled audio
+    /// belongs to the scanner until emission/discard or its own memory cap.
+    /// Slice starts must be monotonic within a stream; a rewind or a true gap
+    /// resets the resampler and VAD rather than joining discontinuous audio.
     pub fn push(&mut self, samples_in: &[f32], base_in: usize) -> Result<()> {
-        if base_in < self.last_base_in {
+        if base_in < self.last_base_in || base_in > self.fed_in {
             *self = Self::with_input_rate(self.input_rate)?;
-        }
-        if base_in > self.abs0_in {
-            let drop_16k = (base_in - self.abs0_in).saturating_mul(SAMPLE_RATE) / self.input_rate;
-            self.drop_front_16k(drop_16k);
-            self.fed_in = self.fed_in.max(base_in);
+            self.abs0_in = base_in;
+            self.fed_in = base_in;
         }
         self.last_base_in = base_in;
         let fresh_offset = self.fed_in.saturating_sub(base_in);
@@ -1466,6 +1532,551 @@ impl Default for FileStreamState {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Opt-in live ASR input evidence.
+//
+// Records the exact 16 kHz mono windows that `transcribe_live_ready` hands to
+// the native CTC model, so two runs (for example a consented Telemost session
+// on different builds) can be compared sample-for-sample. Disabled unless all
+// of the following hold:
+//   VOXSTEN_ASR_INPUT_TRACE=1
+//   VOXSTEN_PROFILE_BASE=<absolute isolated profile base>
+//   VOXSTEN_ASR_INPUT_TRACE_DIR=<absolute dir inside that base>
+// Exact PCM additionally requires VOXSTEN_ASR_INPUT_TRACE_PCM=1.
+// Without that flag only metadata (track, timestamps, sample counts, levels
+// and a SHA-256 digest of each window) is written, never raw audio. Both
+// manifest length and PCM bytes are capped, so a long session cannot fill the
+// disk.
+//
+// Each live model load opens a brand-new, exclusive run directory under the
+// configured trace dir. Nothing from a previous run is ever deleted or
+// truncated: a collision with an existing name fails closed instead. All
+// created directories and files are private (0700/0600 on Unix) and every
+// output file is opened create_new, so a symlink or a pre-existing file cannot
+// be followed or overwritten.
+// ---------------------------------------------------------------------------
+
+const TRACE_VERSION: u32 = 2;
+const TRACE_MAX_WINDOWS: usize = 512;
+const TRACE_MAX_PCM_SAMPLES: u64 = (SAMPLE_RATE as u64) * 300; // 5 minutes of 16 kHz mono
+const TRACE_RUN_PREFIX: &str = "run-";
+
+fn trace_env_truthy(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|raw| {
+        let s = raw.to_string_lossy();
+        let trimmed = s.trim();
+        !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
+    })
+}
+
+fn trace_sha256_hex(samples: &[f32]) -> String {
+    let mut hasher = Sha256::new();
+    for sample in samples {
+        hasher.update(sample.to_le_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn trace_levels(samples: &[f32]) -> (f64, f64) {
+    if samples.is_empty() {
+        return (0.0, 0.0);
+    }
+    let mut sum_sq = 0.0f64;
+    let mut peak = 0.0f64;
+    for &sample in samples {
+        let value = sample as f64;
+        sum_sq += value * value;
+        peak = peak.max(value.abs());
+    }
+    ((sum_sq / samples.len() as f64).sqrt(), peak)
+}
+
+/// Compare paths component-by-component so `/base-evil` never passes as a
+/// child of `/base` (a plain `Path::starts_with` string-prefix mistake).
+/// A `..` component is rejected outright: `/base/../outside` shares `/base`
+/// as a component prefix but names a directory outside it.
+fn trace_is_inside(dir: &Path, base: &Path) -> bool {
+    if dir.components().any(|c| matches!(c, Component::ParentDir)) {
+        return false;
+    }
+    let dir = trace_normalize_path(dir);
+    let base = trace_normalize_path(base);
+    let mut dir = dir.components();
+    for component in base.components() {
+        match dir.next() {
+            Some(next) if next == component => {}
+            _ => return false,
+        }
+    }
+    dir.next().is_some()
+}
+
+/// Windows canonicalization returns verbatim paths (`\\?\C:\...`) while the
+/// configured trace path is a plain absolute path. Strip the verbatim prefix
+/// so both forms compare component-for-component. No-op on other platforms.
+#[cfg(windows)]
+fn trace_normalize_path(path: &Path) -> PathBuf {
+    use std::path::Prefix;
+    let mut components = path.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return path.to_path_buf();
+    };
+    let head = match prefix.kind() {
+        Prefix::VerbatimDisk(drive) => format!("{}:\\", drive as char),
+        Prefix::VerbatimUNC(server, share) => format!(
+            r"\\{}\{}",
+            server.to_string_lossy(),
+            share.to_string_lossy()
+        ),
+        _ => return path.to_path_buf(),
+    };
+    // Skip the root that follows the prefix, then append the remainder.
+    let _ = components.next();
+    PathBuf::from(head).join(components.as_path())
+}
+
+#[cfg(not(windows))]
+fn trace_normalize_path(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
+/// Reject `..` before a trace path is joined or created. A lexical
+/// containment check cannot treat `..` as an ordinary component, and
+/// `create_dir` would resolve it to a directory outside the profile base.
+fn trace_reject_parent_dir(path: &Path) -> std::io::Result<()> {
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("trace path must not contain '..': {}", path.display()),
+        ));
+    }
+    Ok(())
+}
+
+/// Reject a path (or any existing ancestor) that is a symlink. Tracing must
+/// not follow a link out of the isolated profile base, even if the final
+/// canonicalization happens to land back inside it.
+fn trace_no_symlink_ancestors(path: &Path) -> std::io::Result<()> {
+    for ancestor in path.ancestors() {
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("trace path follows symlink: {}", ancestor.display()),
+                ));
+            }
+            Ok(_) => {}
+            // A missing component is expected; it will be created below.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// Restrict a freshly created path to the owner only. Fail closed if the
+/// platform cannot apply the restriction, so trace audio is never left
+/// world-readable. On non-Unix targets the directory is private by default
+/// (it is created under the isolated profile) but the mode cannot be pinned.
+#[cfg(unix)]
+fn trace_restrict_dir(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+fn trace_restrict_dir(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn trace_restrict_file(file: &fs::File) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    file.set_permissions(fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn trace_restrict_file(_file: &fs::File) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Open a new output file without ever touching an existing path. create_new
+/// makes this atomic: a pre-existing file, hard link or symlink is an error,
+/// not something we truncate, overwrite or follow.
+fn trace_create_file(path: &Path) -> std::io::Result<fs::File> {
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    trace_restrict_file(&file)?;
+    Ok(file)
+}
+
+/// Create a directory if it does not exist. Leave existing permissions alone;
+/// the freshly created run subdirectory is restricted separately.
+fn trace_prepare_dir(path: &Path) -> std::io::Result<()> {
+    trace_no_symlink_ancestors(path)?;
+    match fs::create_dir(path) {
+        Ok(()) => trace_restrict_dir(path),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Create the configured trace directory if needed (never following a
+/// symlink, never widening permissions), then create a brand-new run
+/// subdirectory inside it. Both the configured directory and the created run
+/// directory are revalidated against the canonical profile base before any
+/// trace file is opened, so a lexical containment pass cannot be turned into
+/// an escape. Returns the canonicalized run dir so callers can report the
+/// exact location that was written.
+fn trace_create_run_dir(configured: &Path, base: &Path) -> std::io::Result<PathBuf> {
+    trace_reject_parent_dir(configured)?;
+    let canonical_base = fs::canonicalize(base)?;
+    if !trace_is_inside(configured, &canonical_base) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "trace dir {} must stay inside profile base {}",
+                configured.display(),
+                canonical_base.display()
+            ),
+        ));
+    }
+    trace_prepare_dir(configured)?;
+    let canonical_dir = fs::canonicalize(configured)?;
+    if !trace_is_inside(&canonical_dir, &canonical_base) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "trace dir {} resolves outside profile base {}",
+                canonical_dir.display(),
+                canonical_base.display()
+            ),
+        ));
+    }
+    // A run directory is unique per live model load. The timestamp, process
+    // id, atomic sequence and random nonce make collisions vanishingly
+    // unlikely; if one still happens, create_dir fails and tracing stays off
+    // rather than reusing (and overwriting) another run's files.
+    let unique = crate::new_id();
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let name = format!("{TRACE_RUN_PREFIX}{unique}-{nonce:x}");
+    let run = canonical_dir.join(name);
+    fs::create_dir(&run)?;
+    trace_restrict_dir(&run)?;
+    let canonical_run = fs::canonicalize(&run)?;
+    if !trace_is_inside(&canonical_run, &canonical_base) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "trace run dir {} resolves outside profile base {}",
+                canonical_run.display(),
+                canonical_base.display()
+            ),
+        ));
+    }
+    Ok(canonical_run)
+}
+
+struct LiveAsrInputTrace {
+    dir: PathBuf,
+    manifest: fs::File,
+    pcm: Option<fs::File>,
+    pcm_bytes: u64,
+    pcm_samples: u64,
+    max_windows: usize,
+    max_pcm_samples: u64,
+    windows: usize,
+    seq: u64,
+    stop_reason: Option<&'static str>,
+    disabled: bool,
+    summary: (String, String, String, String),
+}
+
+impl LiveAsrInputTrace {
+    fn open(
+        dir: &Path,
+        base: &Path,
+        pcm_enabled: bool,
+        variant: &str,
+        provider: &str,
+        device: &str,
+        profile_id: &str,
+        max_windows: usize,
+        max_pcm_samples: u64,
+    ) -> std::io::Result<Self> {
+        // Open a brand-new, exclusive run directory. No previous file is
+        // deleted, truncated or overwritten: a collision fails closed.
+        let run = trace_create_run_dir(dir, base)?;
+        let manifest = trace_create_file(&run.join("windows.jsonl"))?;
+        let pcm = if pcm_enabled {
+            Some(trace_create_file(&run.join("windows.f32"))?)
+        } else {
+            None
+        };
+        let header = serde_json::json!({
+            "v": TRACE_VERSION,
+            "kind": "voxsten.live_asr_input_trace",
+            "created_unix_ms": SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0),
+            "sample_rate": SAMPLE_RATE,
+            "channels": 1,
+            "sample_format": if pcm_enabled { "f32le" } else { "none" },
+            "variant": variant,
+            "provider": provider,
+            "device": device,
+            "profile_id": profile_id,
+            "isolated_profile": true,
+            "max_windows": max_windows,
+            "max_pcm_samples": max_pcm_samples,
+        });
+        let mut header_file = trace_create_file(&run.join("trace-header.json"))?;
+        header_file.write_all(&serde_json::to_vec_pretty(&header).unwrap_or_default())?;
+        Ok(Self {
+            dir: run,
+            manifest,
+            pcm,
+            pcm_bytes: 0,
+            pcm_samples: 0,
+            max_windows,
+            max_pcm_samples,
+            windows: 0,
+            seq: 0,
+            stop_reason: None,
+            disabled: false,
+            summary: (
+                variant.to_owned(),
+                provider.to_owned(),
+                device.to_owned(),
+                profile_id.to_owned(),
+            ),
+        })
+    }
+
+    fn record(
+        &mut self,
+        track: SourceTrack,
+        session_id: &str,
+        start_seconds: f64,
+        end_seconds: f64,
+        samples: &[f32],
+    ) {
+        if self.disabled {
+            return;
+        }
+        if self.stop_reason.is_some() {
+            return;
+        }
+        if self.windows >= self.max_windows {
+            self.finish_with_reason("window_limit");
+            return;
+        }
+        self.windows += 1;
+        self.seq += 1;
+        let (rms, peak) = trace_levels(samples);
+        // A SHA-256 of the window is only written together with the exact PCM
+        // opt-in; metadata-only runs stay free of any audio-derived digest.
+        let hash = self.pcm.as_ref().map(|_| trace_sha256_hex(samples));
+        let mut pcm_span = None;
+        if let Some(file) = self.pcm.as_mut() {
+            let len = samples.len() as u64;
+            if self.pcm_samples + len <= self.max_pcm_samples {
+                let offset = self.pcm_bytes;
+                let mut bytes = Vec::with_capacity(samples.len() * 4);
+                for sample in samples {
+                    bytes.extend_from_slice(&sample.to_le_bytes());
+                }
+                match file.write_all(&bytes) {
+                    Ok(()) => {
+                        self.pcm_bytes += bytes.len() as u64;
+                        self.pcm_samples += len;
+                        pcm_span = Some((offset, len));
+                    }
+                    Err(error) => {
+                        // Roll back any partial write so later windows keep
+                        // offsets that match the manifest.
+                        let _ = file.set_len(offset);
+                        let _ = file.seek(SeekFrom::Start(offset));
+                        eprintln!("asr input trace: pcm write failed: {error}");
+                    }
+                }
+            }
+        }
+        let mut line = serde_json::json!({
+            "v": TRACE_VERSION,
+            "event": "window",
+            "seq": self.seq,
+            "track": track,
+            "session_id": session_id,
+            "start_s": start_seconds,
+            "end_s": end_seconds,
+            "samples": samples.len(),
+            "duration_s": samples.len() as f64 / SAMPLE_RATE as f64,
+            "rms": rms,
+            "peak": peak,
+        });
+        if let Some(hash) = hash {
+            line["sha256"] = serde_json::json!(hash);
+        }
+        if let Some((offset, len)) = pcm_span {
+            line["pcm_offset_bytes"] = serde_json::json!(offset);
+            line["pcm_samples"] = serde_json::json!(len);
+        } else if self.pcm.is_some() {
+            line["pcm_truncated"] = serde_json::json!(true);
+        }
+        if let Err(error) = writeln!(self.manifest, "{line}").and_then(|()| self.manifest.flush()) {
+            eprintln!("asr input trace: manifest write failed, trace disabled: {error}");
+            self.disabled = true;
+            return;
+        }
+        if self.windows >= self.max_windows {
+            self.finish_with_reason("window_limit");
+        }
+    }
+
+    fn finish_with_reason(&mut self, reason: &'static str) {
+        if self.stop_reason.is_some() || self.disabled {
+            return;
+        }
+        self.stop_reason = Some(reason);
+        let line = serde_json::json!({
+            "v": TRACE_VERSION,
+            "event": "stopped",
+            "reason": reason,
+            "windows": self.windows,
+            "pcm_samples": self.pcm_samples,
+        });
+        let _ = writeln!(self.manifest, "{line}").and_then(|()| self.manifest.flush());
+    }
+}
+
+impl Drop for LiveAsrInputTrace {
+    fn drop(&mut self) {
+        let summary = serde_json::json!({
+            "v": TRACE_VERSION,
+            "kind": "voxsten.live_asr_input_trace_summary",
+            "variant": self.summary.0,
+            "provider": self.summary.1,
+            "device": self.summary.2,
+            "profile_id": self.summary.3,
+            "windows": self.windows,
+            "pcm_samples": self.pcm_samples,
+            "pcm_bytes": self.pcm_bytes,
+            "stopped": self.stop_reason,
+            "disabled": self.disabled,
+        });
+        // create_new so a summary from a previous run is never overwritten;
+        // summary files live in this run's exclusive directory.
+        if let Ok(mut file) = trace_create_file(&self.dir.join("trace-summary.json")) {
+            let _ = file.write_all(&serde_json::to_vec_pretty(&summary).unwrap_or_default());
+        }
+    }
+}
+
+fn live_input_trace_from_env(
+    variant: ModelVariant,
+    provider: &str,
+    device: &str,
+) -> Option<LiveAsrInputTrace> {
+    if !trace_env_truthy("VOXSTEN_ASR_INPUT_TRACE") {
+        return None;
+    }
+    let Some(base_raw) = std::env::var_os("VOXSTEN_PROFILE_BASE").map(PathBuf::from) else {
+        eprintln!("asr input trace: disabled; VOXSTEN_PROFILE_BASE (isolated profile) is required");
+        return None;
+    };
+    let Some(dir_raw) = std::env::var_os("VOXSTEN_ASR_INPUT_TRACE_DIR").map(PathBuf::from) else {
+        eprintln!("asr input trace: disabled; VOXSTEN_ASR_INPUT_TRACE_DIR is required");
+        return None;
+    };
+    if !base_raw.is_absolute() || !dir_raw.is_absolute() {
+        eprintln!("asr input trace: disabled; profile base and trace dir must be absolute");
+        return None;
+    }
+    if let Err(error) = trace_reject_parent_dir(&base_raw) {
+        eprintln!("asr input trace: disabled; invalid profile base: {error}");
+        return None;
+    }
+    if let Err(error) = trace_reject_parent_dir(&dir_raw) {
+        eprintln!("asr input trace: disabled; invalid trace dir: {error}");
+        return None;
+    }
+    let profile = match crate::profile_identity::resolve_profile() {
+        Ok(profile) if profile.isolated => profile,
+        Ok(_) => {
+            eprintln!("asr input trace: disabled; profile is not isolated");
+            return None;
+        }
+        Err(error) => {
+            eprintln!("asr input trace: disabled; profile resolution failed: {error}");
+            return None;
+        }
+    };
+    // Create the isolated base if needed, rejecting symlinks and pinning
+    // private permissions. The base is a trusted gate: the profile resolver
+    // already validated it, but re-check here so tracing fails closed.
+    if let Err(error) = trace_prepare_dir(&base_raw) {
+        eprintln!("asr input trace: disabled; cannot prepare profile base: {error}");
+        return None;
+    }
+    // Validate containment before creating the trace dir. The configured
+    // directory may not exist yet, so compare its normalized lexical path to
+    // the canonical base. `trace_create_run_dir` canonicalizes the created
+    // directory and revalidates it inside the same base before any trace file
+    // is opened.
+    let canonical_base = match fs::canonicalize(&base_raw) {
+        Ok(base) => base,
+        Err(error) => {
+            eprintln!("asr input trace: disabled; cannot resolve profile base: {error}");
+            return None;
+        }
+    };
+    if !trace_is_inside(&dir_raw, &canonical_base) {
+        eprintln!(
+            "asr input trace: disabled; trace dir {} must stay inside isolated profile base {}",
+            dir_raw.display(),
+            canonical_base.display()
+        );
+        return None;
+    }
+    let pcm_enabled = trace_env_truthy("VOXSTEN_ASR_INPUT_TRACE_PCM");
+    match LiveAsrInputTrace::open(
+        &dir_raw,
+        &canonical_base,
+        pcm_enabled,
+        variant.id(),
+        provider,
+        device,
+        &profile.profile_id,
+        TRACE_MAX_WINDOWS,
+        TRACE_MAX_PCM_SAMPLES,
+    ) {
+        Ok(trace) => {
+            eprintln!(
+                "asr input trace: writing to {} (pcm={pcm_enabled})",
+                trace.dir.display()
+            );
+            Some(trace)
+        }
+        Err(error) => {
+            eprintln!("asr input trace: disabled; open failed: {error}");
+            None
+        }
+    }
+}
+
 pub struct NativeFileProcessor {
     asr: Session,
     vad: Session,
@@ -1486,6 +2097,7 @@ pub struct NativeFileProcessor {
     intra_threads: Option<usize>,
     custom_precision: Option<String>,
     custom_native_punct: Option<bool>,
+    input_trace: Option<LiveAsrInputTrace>,
 }
 
 impl NativeFileProcessor {
@@ -1516,7 +2128,9 @@ impl NativeFileProcessor {
     }
 
     pub fn load_live_variant(model_dir: &Path, variant: ModelVariant) -> Result<Self> {
-        Self::load_with_threads(model_dir, variant, Some(2))
+        let mut processor = Self::load_with_threads(model_dir, variant, Some(2))?;
+        processor.enable_live_input_trace();
+        Ok(processor)
     }
 
     pub fn load_live_with_config(
@@ -1525,7 +2139,17 @@ impl NativeFileProcessor {
         device_config: DeviceConfig,
         cuda_dir: Option<&Path>,
     ) -> Result<Self> {
-        Self::load_with_config(model_dir, variant, device_config, cuda_dir, Some(2))
+        let mut processor =
+            Self::load_with_config(model_dir, variant, device_config, cuda_dir, Some(2))?;
+        processor.enable_live_input_trace();
+        Ok(processor)
+    }
+
+    /// Arms the opt-in live input trace. No-op unless the trace env vars are
+    /// present and point inside an isolated profile.
+    fn enable_live_input_trace(&mut self) {
+        self.input_trace =
+            live_input_trace_from_env(self.variant, &self.provider, &self.device_name);
     }
 
     fn load_with_threads(
@@ -1601,6 +2225,7 @@ impl NativeFileProcessor {
             intra_threads,
             custom_precision: None,
             custom_native_punct: None,
+            input_trace: None,
         })
     }
 
@@ -1646,6 +2271,7 @@ impl NativeFileProcessor {
             intra_threads: None,
             custom_precision: Some("custom".to_string()),
             custom_native_punct: Some(has_upper_or_punct),
+            input_trace: None,
         })
     }
 
@@ -1895,7 +2521,17 @@ impl NativeFileProcessor {
             if absolute_end <= emitted_seconds || (!flush && !natural_end && !forced_end) {
                 continue;
             }
-            let phrases = self.transcribe_chunk(&audio[chunk.start..chunk.end])?;
+            let input = &audio[chunk.start..chunk.end];
+            if let Some(trace) = self.input_trace.as_mut() {
+                trace.record(
+                    source_track,
+                    transcription_id,
+                    absolute_start,
+                    absolute_end,
+                    input,
+                );
+            }
+            let phrases = self.transcribe_chunk(input)?;
             for (phrase_start, phrase_end, text) in phrases { segments.push(
                 TranscriptSegment::new(
                     transcription_id,
@@ -2056,6 +2692,103 @@ fn mib(bytes: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "real CUDA live inference: needs isolated models and CUDA runtime"]
+    fn cuda_live_mixed_tracks_use_selected_model_without_fallback() {
+        let models = PathBuf::from(std::env::var_os("GIGAAM_TEST_MODELS").expect("models"));
+        let appdata = PathBuf::from(
+            std::env::var_os("VOXSTEN_CUDA_TEST_APPDATA").expect("isolated appdata"),
+        );
+        let variants = std::env::var("VOXSTEN_CUDA_TEST_VARIANTS")
+            .unwrap_or_else(|_| "v3_e2e_ctc.fp32,v3_e2e_ctc.int8".into());
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/besarab-clean.wav");
+        let mut reader = hound::WavReader::open(fixture).unwrap();
+        assert_eq!(reader.spec().sample_rate, 16_000);
+        assert_eq!(reader.spec().channels, 1);
+        let audio: Vec<f32> = reader.samples::<i16>()
+            .flat_map(|s| [s.unwrap() as f32 / 32768.0; 3]).collect();
+        for id in variants.split(',') {
+            let variant = ModelVariant::parse(id).unwrap();
+            let mut processor = NativeFileProcessor::load_live_with_config(
+                &models, variant,
+                DeviceConfig {
+                    mode: DeviceMode::GpuOnly,
+                    preferred_gpu: gpu_runtime::PreferredGpuProvider::Cuda,
+                    capture_profile_on_first_run: true,
+                    ..Default::default()
+                },
+                Some(&gpu_runtime::cuda_runtime_dir(&appdata)),
+            ).unwrap();
+            let mut tracks = [
+                (LiveScanner::new().unwrap(), SourceTrack::Microphone, 0.0, 0.0, 0usize),
+                (LiveScanner::new().unwrap(), SourceTrack::System, 0.0, 0.0, 0usize),
+            ];
+            for start in (0..audio.len()).step_by(24_000) {
+                let end = (start + 24_000).min(audio.len());
+                for (scanner, track, emitted, quiet, count) in &mut tracks {
+                    scanner.push(&audio[start..end], start).unwrap();
+                    let flush = end == audio.len();
+                    if flush { scanner.finish().unwrap(); }
+                    let (segments, next, silence) = processor.transcribe_live_ready(
+                        scanner, "cuda-live", *track, *count, *emitted, *quiet, flush,
+                    ).unwrap_or_else(|e| panic!("{} {track:?}: {e:#}", variant.id()));
+                    *count += segments.len();
+                    *emitted = next;
+                    *quiet = silence;
+                    scanner.discard_before(next.max(silence));
+                }
+            }
+            assert!(tracks.iter().all(|t| t.4 > 0), "both tracks must run ASR");
+            assert_eq!(processor.provider(), "CUDAExecutionProvider");
+            assert!(processor.fallback_reason().is_none());
+            let profile: serde_json::Value = serde_json::from_slice(
+                &fs::read(processor.profile_path.as_ref().expect("ORT profile")).unwrap(),
+            ).unwrap();
+            let summary = processor.profile_summary.as_ref().unwrap();
+            assert!(summary.gpu_nodes > 0, "ASR must actually execute CUDA kernels");
+            if variant.precision() == "fp32" {
+                assert!(profile.as_array().unwrap().iter().any(|e|
+                    e["name"].as_str().is_some_and(|n| n.contains("/encoder/pre_encode/conv/conv.0/Conv"))
+                        && e["args"]["op_name"] == "Conv"
+                        && e["args"]["provider"] == "CUDAExecutionProvider"
+                ), "first FP32 encoder convolution must actually execute on CUDA");
+            }
+            // INT8 ConvInteger kernels may be assigned to CPU by ORT at graph
+            // partitioning time. Report that explicitly; it is not a switch to
+            // a CPU-only session after a CUDA runtime failure.
+            println!("CUDA_LIVE_PASS variant={} mic_segments={} sys_segments={} gpu_nodes={} cpu_nodes={} fallback=None",
+                variant.id(), tracks[0].4, tracks[1].4, summary.gpu_nodes, summary.cpu_nodes);
+        }
+    }
+
+    #[test]
+    fn streaming_mix_preserves_fractional_track_offset() {
+        use std::io::Read;
+        let dir = std::env::temp_dir().join(format!("gigaam-stream-offset-{}", crate::new_id()));
+        fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("track.wav");
+        write_mono_48k_wav(&vec![0.25; 4_800], &input).unwrap();
+        let output = dir.join("mixed.raw");
+        mix_mono_48k_to_raw(&[(input, 0.5)], &output).unwrap();
+        let mut bytes = Vec::new();
+        fs::File::open(&output)
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        let samples: Vec<f32> = bytes
+            .chunks_exact(4)
+            .map(|chunk| f32::from_ne_bytes(chunk.try_into().unwrap()))
+            .collect();
+        assert_eq!(samples.len(), 28_800);
+        assert!(samples[..24_000].iter().all(|sample| *sample == 0.0));
+        assert!(samples[24_000..]
+            .iter()
+            .all(|sample| (*sample - 0.25).abs() < 0.001));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn mixing_sums_tracks_and_pads_shorter() {
@@ -2327,7 +3060,30 @@ mod tests {
     }
 
     #[test]
-    fn live_scanner_handles_capture_trim() {
+    fn live_scanner_tail_polls_preserve_unsettled_pcm() {
+        let input = sine_48k(288_000);
+        let mut whole = LiveScanner::new().unwrap();
+        whole.push(&input, 0).unwrap();
+        let mut polled = LiveScanner::new().unwrap();
+        for end in (48_000..=input.len()).step_by(48_000) {
+            let from = polled.fed_input();
+            polled.push(&input[from..end], from).unwrap();
+            polled.set_test_probs(usize::MAX);
+            // An idle poll must not evict an unfinished utterance either.
+            let before = polled.samples_16k().to_vec();
+            polled.push(&[], polled.fed_input()).unwrap();
+            assert_eq!(polled.samples_16k().len(), before.len());
+            assert!(polled.samples_16k() == before, "idle poll changed PCM");
+            assert_eq!(polled.abs0_input(), 0, "poll discarded unsettled speech");
+        }
+        whole.finish().unwrap();
+        polled.finish().unwrap();
+        assert_eq!(polled.fed_input(), input.len());
+        assert!(polled.samples_16k() == whole.samples_16k(), "tail polling changed PCM");
+    }
+
+    #[test]
+    fn live_scanner_keeps_consumed_audio_after_capture_trim() {
         let input = sine_48k(96_000);
         let mut scanner = LiveScanner::new().unwrap();
         scanner.push(&input, 0).unwrap();
@@ -2337,16 +3093,51 @@ mod tests {
         assert!(before > 16_000);
         scanner.push(&input[48_000..], 48_000).unwrap();
         assert_eq!(scanner.fed_input(), 96_000);
-        // drops are quantized to whole VAD frames: abs0 lands within one
-        // frame (512 samples = 1536 input samples) of the capture base, and
-        // the sample/probability/absolute-time mapping stays exact.
-        assert!((48_000i64 - scanner.abs0_input() as i64).abs() <= 1536);
-        assert_eq!(
-            before - scanner.samples_16k().len(),
-            scanner.abs0_input() / 3
-        );
+        // Capture evicted samples already owned by the scanner. Resending
+        // the retained capture span must neither lose nor duplicate them.
+        assert_eq!(scanner.abs0_input(), 0);
+        assert_eq!(scanner.samples_16k().len(), before);
         scanner.push(&input[48_000..], 48_000).unwrap();
         assert_eq!(scanner.fed_input(), 96_000);
+    }
+
+    #[test]
+    fn live_scanner_restarts_resampling_and_vad_at_true_gap() {
+        let input = sine_48k(288_000);
+        let mut scanner = LiveScanner::new().unwrap();
+        scanner.push(&input[..96_000], 0).unwrap();
+        scanner.set_test_probs(usize::MAX);
+        scanner.vad_state.fill(1.0);
+        scanner.vad_context.fill(1.0);
+        // These input samples were evicted before the scanner consumed them.
+        scanner.push(&input[144_000..192_000], 144_000).unwrap();
+        let mut fresh = LiveScanner::new().unwrap();
+        fresh.push(&input[144_000..192_000], 0).unwrap();
+        assert_eq!(scanner.abs0_input(), 144_000);
+        assert_eq!(scanner.fed_input(), 192_000);
+        assert_eq!(scanner.samples_16k(), fresh.samples_16k());
+        assert!(scanner.vad_probs.is_empty());
+        assert!(scanner.vad_state.iter().all(|value| *value == 0.0));
+        assert!(scanner.vad_context.iter().all(|value| *value == 0.0));
+        scanner.push(&input[192_000..240_000], 192_000).unwrap();
+        assert_eq!(scanner.abs0_input(), 144_000);
+        assert_eq!(scanner.fed_input(), 240_000);
+    }
+
+    #[test]
+    fn live_scanner_tail_polls_remain_bounded() {
+        let input = sine_48k(48_000);
+        let mut scanner = LiveScanner::new().unwrap();
+        for _ in 0..50 {
+            scanner.push(&input, scanner.fed_input()).unwrap();
+            scanner.set_test_probs(usize::MAX);
+        }
+        let window = scanner.samples_16k().len();
+        // Whole VAD frames are discarded, so allow one frame of rounding.
+        assert!(window <= LIVE_SCAN_MAX_16K_SAMPLES + VAD_FRAME);
+        assert!(window >= LIVE_SCAN_MAX_16K_SAMPLES - VAD_FRAME);
+        let expected = scanner.fed_input() - window * 3;
+        assert!(scanner.abs0_input().abs_diff(expected) <= VAD_FRAME * 3);
     }
 
     #[test]
@@ -2503,5 +3294,396 @@ mod selection_tests {
             .all(|(start, end, _)| start <= end && *end <= 1.0 + 1e-6));
         drop(processor);
         let _ = fs::remove_dir_all(directory);
+    }
+}
+
+#[cfg(test)]
+mod live_input_trace_tests {
+    use super::*;
+
+    fn trace_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "voxsten-asr-trace-{name}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn sample_window(value: f32, len: usize) -> Vec<f32> {
+        (0..len)
+            .map(|index| value + index as f32 / 1000.0)
+            .collect()
+    }
+
+    fn manifest_lines(dir: &Path) -> Vec<serde_json::Value> {
+        fs::read_to_string(dir.join("windows.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    /// The single fresh run directory created by `LiveAsrInputTrace::open`.
+    /// Other (pre-existing) files may share the configured trace dir.
+    fn run_dir(dir: &Path) -> PathBuf {
+        let runs: Vec<PathBuf> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.is_dir()
+                    && path
+                        .file_name()
+                        .is_some_and(|name| name.to_string_lossy().starts_with(TRACE_RUN_PREFIX))
+            })
+            .collect();
+        assert_eq!(
+            runs.len(),
+            1,
+            "trace dir must hold exactly one fresh run dir: {runs:?}"
+        );
+        runs.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn metadata_trace_writes_no_audio_by_default() {
+        let dir = trace_dir("metadata");
+        {
+            let mut trace =
+                LiveAsrInputTrace::open(&dir, dir.parent().unwrap(), false, "v3", "CPU", "cpu", "profile", 8, 1_000)
+                    .unwrap();
+            trace.record(
+                SourceTrack::Microphone,
+                "session-1",
+                1.5,
+                1.52,
+                &sample_window(0.25, 320),
+            );
+            trace.record(
+                SourceTrack::System,
+                "session-1",
+                1.5,
+                1.51,
+                &sample_window(-0.5, 160),
+            );
+        }
+        let run = run_dir(&dir);
+        let lines = manifest_lines(&run);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["event"], "window");
+        assert_eq!(lines[0]["track"], "microphone");
+        assert_eq!(lines[0]["samples"], 320);
+        assert!(
+            lines[0].get("sha256").is_none(),
+            "no audio-derived digest without PCM opt-in"
+        );
+        assert_eq!(lines[1]["track"], "system");
+        assert_eq!(lines[1]["samples"], 160);
+        assert!(!run.join("windows.f32").exists(), "no PCM without opt-in");
+        let summary: serde_json::Value =
+            serde_json::from_slice(&fs::read(run.join("trace-summary.json")).unwrap()).unwrap();
+        assert_eq!(summary["windows"], 2);
+        assert_eq!(summary["pcm_bytes"], 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_never_touches_previous_files() {
+        let dir = trace_dir("previous");
+        fs::create_dir(&dir).unwrap();
+        // A complete previous run, plus files named exactly like our outputs
+        // at the top level. None of them may be deleted or overwritten.
+        fs::write(dir.join("windows.f32"), [1u8, 2, 3]).unwrap();
+        fs::write(dir.join("windows.jsonl"), b"{\"windows\": 99}\n").unwrap();
+        fs::write(dir.join("trace-summary.json"), b"{\"windows\": 99}").unwrap();
+        fs::write(dir.join("trace-header.json"), b"{\"v\": 1}").unwrap();
+        let previous: Vec<(_, Vec<u8>)> = [
+            "windows.f32",
+            "windows.jsonl",
+            "trace-summary.json",
+            "trace-header.json",
+        ]
+        .iter()
+        .map(|name| (dir.join(name), fs::read(dir.join(name)).unwrap()))
+        .collect();
+
+        let run = {
+            let mut trace =
+                LiveAsrInputTrace::open(&dir, dir.parent().unwrap(), false, "v3", "CPU", "cpu", "profile", 8, 1_000)
+                    .unwrap();
+            trace.record(
+                SourceTrack::Microphone,
+                "session-1",
+                0.0,
+                0.02,
+                &sample_window(0.5, 320),
+            );
+            drop(trace);
+            run_dir(&dir)
+        };
+
+        // Every pre-existing file is byte-for-byte intact.
+        for (path, bytes) in &previous {
+            assert_eq!(
+                fs::read(path).unwrap(),
+                *bytes,
+                "previous file changed: {}",
+                path.display()
+            );
+        }
+        // The new run wrote into its own exclusive subdir, not over them.
+        assert_ne!(run, dir);
+        assert!(run.starts_with(&dir));
+        // Exactly one window line; no stop event fires without hitting a cap.
+        assert_eq!(manifest_lines(&run).len(), 1);
+        assert!(run.join("trace-summary.json").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repeated_opens_use_distinct_run_dirs() {
+        let dir = trace_dir("distinct");
+        let mut runs = Vec::new();
+        for _ in 0..3 {
+            let run = {
+                let trace =
+                    LiveAsrInputTrace::open(&dir, dir.parent().unwrap(), false, "v3", "CPU", "cpu", "profile", 8, 1_000)
+                        .unwrap();
+                trace.dir.clone()
+            };
+            assert!(!runs.contains(&run), "run dir reused: {}", run.display());
+            runs.push(run.clone());
+            assert!(run.join("windows.jsonl").exists());
+            assert!(run.join("trace-summary.json").exists());
+        }
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn create_file_refuses_to_overwrite_existing_path() {
+        let dir = trace_dir("collision");
+        fs::create_dir(&dir).unwrap();
+        let existing = dir.join("windows.jsonl");
+        fs::write(&existing, b"previous content").unwrap();
+        assert!(
+            trace_create_file(&existing).is_err(),
+            "create_new must refuse an existing file"
+        );
+        assert_eq!(fs::read(&existing).unwrap(), b"previous content");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trace_files_and_dirs_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = trace_dir("perms");
+        let run = {
+            let _trace =
+                LiveAsrInputTrace::open(&dir, dir.parent().unwrap(), true, "v3", "CPU", "cpu", "profile", 8, 1_000)
+                    .unwrap();
+            _trace.dir.clone()
+        };
+        for path in [&dir, &run] {
+            let mode = fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "trace dir permissions: {}", path.display());
+        }
+        for name in [
+            "windows.jsonl",
+            "windows.f32",
+            "trace-header.json",
+            "trace-summary.json",
+        ] {
+            let path = run.join(name);
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "trace file permissions: {}", path.display());
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_trace_dir_is_rejected() {
+        let dir = trace_dir("symlink");
+        let base = trace_dir("symlink-base");
+        fs::create_dir(&base).unwrap();
+        std::os::unix::fs::symlink(&base, &dir).unwrap();
+        assert!(
+            LiveAsrInputTrace::open(&dir, dir.parent().unwrap(), false, "v3", "CPU", "cpu", "profile", 8, 1_000).is_err(),
+            "must not follow a symlinked trace dir"
+        );
+        // Nothing was written through the link.
+        assert_eq!(fs::read_dir(&base).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn pcm_capture_is_opt_in_and_bounded() {
+        let dir = trace_dir("pcm");
+        {
+            let mut trace =
+                LiveAsrInputTrace::open(&dir, dir.parent().unwrap(), true, "v3", "CPU", "cpu", "profile", 8, 500).unwrap();
+            trace.record(
+                SourceTrack::Microphone,
+                "session-1",
+                0.0,
+                0.02,
+                &sample_window(0.1, 320),
+            );
+            trace.record(
+                SourceTrack::Microphone,
+                "session-1",
+                0.02,
+                0.04,
+                &sample_window(0.2, 320),
+            );
+        }
+        let run = run_dir(&dir);
+        let lines = manifest_lines(&run);
+        assert_eq!(lines[0]["pcm_offset_bytes"], 0);
+        assert_eq!(lines[0]["pcm_samples"], 320);
+        assert_eq!(lines[0]["sha256"].as_str().unwrap().len(), 64);
+        assert!(lines[1].get("pcm_samples").is_none());
+        assert_eq!(lines[1]["pcm_truncated"], true);
+        assert_eq!(
+            fs::metadata(run.join("windows.f32")).unwrap().len(),
+            320 * 4,
+            "PCM budget must bound the raw file"
+        );
+        let summary: serde_json::Value =
+            serde_json::from_slice(&fs::read(run.join("trace-summary.json")).unwrap()).unwrap();
+        assert_eq!(summary["pcm_samples"], 320);
+        assert_eq!(summary["pcm_bytes"], 320 * 4);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window_cap_stops_the_manifest() {
+        let dir = trace_dir("limit");
+        {
+            let mut trace =
+                LiveAsrInputTrace::open(&dir, dir.parent().unwrap(), false, "v3", "CPU", "cpu", "profile", 2, 1_000)
+                    .unwrap();
+            for _ in 0..3 {
+                trace.record(
+                    SourceTrack::System,
+                    "session-1",
+                    0.0,
+                    0.02,
+                    &sample_window(0.0, 320),
+                );
+            }
+        }
+        let run = run_dir(&dir);
+        let lines = manifest_lines(&run);
+        let windows = lines
+            .iter()
+            .filter(|line| line["event"] == "window")
+            .count();
+        assert_eq!(windows, 2);
+        let stopped = lines
+            .iter()
+            .find(|line| line["event"] == "stopped")
+            .unwrap();
+        assert_eq!(stopped["reason"], "window_limit");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hash_is_deterministic_and_sample_sensitive() {
+        let a = sample_window(0.25, 640);
+        let mut b = a.clone();
+        b[17] += 0.000_001;
+        assert_eq!(trace_sha256_hex(&a), trace_sha256_hex(&a.clone()));
+        assert_ne!(trace_sha256_hex(&a), trace_sha256_hex(&b));
+    }
+
+    #[test]
+    fn trace_dir_must_stay_inside_profile_base() {
+        let base = trace_dir("base");
+        let inside = base.join("diagnostics/asr-input");
+        let outside = trace_dir("outside");
+        let sibling_prefix = base.with_file_name(format!(
+            "{}-evil",
+            base.file_name().unwrap().to_string_lossy()
+        ));
+        fs::create_dir_all(&inside).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        assert!(trace_is_inside(&inside, &base));
+        assert!(!trace_is_inside(&base, &base), "base itself is not a child");
+        assert!(!trace_is_inside(&outside, &base));
+        assert!(
+            !trace_is_inside(&sibling_prefix, &base),
+            "sibling with the base as a string prefix must be rejected"
+        );
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&outside);
+        let _ = fs::remove_dir_all(&sibling_prefix);
+    }
+
+    #[test]
+    fn parent_dir_trace_path_cannot_escape_profile_base() {
+        let base = trace_dir("parent-base");
+        fs::create_dir(&base).unwrap();
+        let outside = base.parent().unwrap().join(format!(
+            "{}-escape",
+            base.file_name().unwrap().to_string_lossy()
+        ));
+        let _ = fs::remove_dir_all(&outside);
+        // `/base/../base-escape` shares `/base` as a component prefix but
+        // resolves to a sibling outside it.
+        let configured = base.join("..").join(outside.file_name().unwrap());
+
+        assert!(
+            !trace_is_inside(&configured, &base),
+            "'..' must never count as containment"
+        );
+        let error = trace_create_run_dir(&configured, &base).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(
+            !outside.exists(),
+            "trace path must not create a directory outside the profile base"
+        );
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn run_dir_outside_profile_base_is_rejected_before_creation() {
+        let base = trace_dir("run-base");
+        let outside = trace_dir("run-outside");
+        fs::create_dir(&base).unwrap();
+        fs::create_dir(&outside).unwrap();
+
+        let error = trace_create_run_dir(&outside, &base).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(
+            fs::read_dir(&outside).unwrap().count(),
+            0,
+            "a trace dir outside the base must not be populated"
+        );
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_canonical_prefix_still_counts_as_inside() {
+        // Confirmed live failure: an ordinary `F:\...` trace path was
+        // rejected against the canonical `\\?\F:\...` profile base.
+        let f_base = Path::new(r"\\?\F:\Voxsten\profiles\isolated");
+        assert!(trace_is_inside(
+            Path::new(r"F:\Voxsten\profiles\isolated\diagnostics\asr-input"),
+            f_base
+        ));
+        let base = Path::new(r"\\?\C:\profile");
+        assert!(trace_is_inside(Path::new(r"C:\profile\trace"), base));
+        assert!(!trace_is_inside(Path::new(r"C:\profile-evil"), base));
     }
 }

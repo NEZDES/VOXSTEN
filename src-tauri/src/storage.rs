@@ -11,6 +11,68 @@ pub struct Store {
 }
 
 impl Store {
+    /// Monotonic counter that changes whenever another connection commits.
+    pub fn data_version(&self) -> rusqlite::Result<i64> {
+        self.connection
+            .query_row("PRAGMA data_version", [], |row| row.get(0))
+    }
+
+    /// Open an existing library without risking writes from the backup path.
+    pub fn open_read_only(path: &Path) -> rusqlite::Result<Self> {
+        let connection =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        connection.busy_timeout(std::time::Duration::from_secs(5))?;
+        Ok(Self { connection })
+    }
+
+    /// Every file that belongs to the library, with external imports included.
+    /// `workspace` must be a fresh private directory owned by the backup job.
+    pub(crate) fn backup_inventory(
+        &self,
+        library_root: &Path,
+        workspace: &Path,
+    ) -> anyhow::Result<Vec<(String, std::path::PathBuf)>> {
+        use crate::backup_blocks::{recording_audio_files, snapshot_sqlite};
+
+        let snapshot = workspace.join("gigaam.sqlite3");
+        snapshot_sqlite(&self.connection, &snapshot)?;
+        let connection =
+            Connection::open_with_flags(&snapshot, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let copy = Self { connection };
+        let audio = recording_audio_files(library_root, &copy.list_history()?)?;
+        let mut files = vec![("gigaam.sqlite3".to_string(), snapshot)];
+        files.extend(audio);
+        let mut images = std::collections::BTreeSet::new();
+        for table in ["summaries", "recording_comments"] {
+            let exists: bool = copy.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+                [table],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                continue;
+            }
+            let mut statement = copy
+                .connection
+                .prepare(&format!("SELECT text FROM {table}"))?;
+            for text in statement.query_map([], |row| row.get::<_, String>(0))? {
+                images.extend(
+                    crate::note_images::references(&text?).map(|name| format!("images/{name}")),
+                );
+            }
+        }
+        let images: Vec<_> = images
+            .into_iter()
+            .map(|name| {
+                let path = library_root.join(&name);
+                (name, path)
+            })
+            .collect();
+        files.extend(images);
+        files.sort_by(|left, right| left.0.cmp(&right.0));
+        Ok(files)
+    }
+
     fn ensure_comparison_table(&self) -> rusqlite::Result<()> {
         self.connection.execute_batch("CREATE TABLE IF NOT EXISTS asr_comparisons (
             recording_id TEXT PRIMARY KEY REFERENCES transcriptions(id) ON DELETE CASCADE,
@@ -118,6 +180,26 @@ impl Store {
     pub fn save_summary(&self,id:&str,text:&str)->rusqlite::Result<()>{
         self.load_summary(id)?;
         self.connection.execute("INSERT INTO summaries(recording_id,text) VALUES(?1,?2) ON CONFLICT(recording_id) DO UPDATE SET text=excluded.text",params![id,text])?;Ok(())
+    }
+    pub fn load_comments(&self, id: &str) -> rusqlite::Result<String> {
+        self.connection.execute_batch("CREATE TABLE IF NOT EXISTS recording_comments(recording_id TEXT PRIMARY KEY REFERENCES transcriptions(id) ON DELETE CASCADE,text TEXT NOT NULL)")?;
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT text FROM recording_comments WHERE recording_id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+    pub fn save_comments(&self, id: &str, text: &str) -> rusqlite::Result<()> {
+        self.load_comments(id)?;
+        self.connection.execute(
+            "INSERT INTO recording_comments(recording_id,text) VALUES(?1,?2) ON CONFLICT(recording_id) DO UPDATE SET text=excluded.text",
+            params![id, text],
+        )?;
+        Ok(())
     }
     pub fn restored_snapshot(&self, remote_id:&str)->rusqlite::Result<Option<String>> {
         self.connection.execute_batch("CREATE TABLE IF NOT EXISTS drive_restores(remote_id TEXT PRIMARY KEY,local_id TEXT NOT NULL REFERENCES transcriptions(id) ON DELETE CASCADE)")?;
@@ -227,6 +309,29 @@ impl Store {
             return Err(rusqlite::Error::QueryReturnedNoRows);
         }
         transaction.commit()
+    }
+
+    /// Terminal failure for a live session whose audio was already archived by
+    /// capture finalization. Unlike `fail_if_not_cancelled` this keeps the
+    /// archive reachable: the path and duration survive so the recording is
+    /// not orphaned and can be retried as a file job. Cancellation wins, as in
+    /// every other finalization write.
+    pub fn fail_live_archive(
+        &mut self,
+        id: &str,
+        error: &str,
+        duration: Option<f64>,
+        audio_path: Option<&str>,
+        now_ms: i64,
+    ) -> rusqlite::Result<bool> {
+        let changed = self.connection.execute(
+            "UPDATE transcriptions SET status = 'failed', completed_ms = ?5, error = ?2,
+                    duration_seconds = COALESCE(?3, duration_seconds),
+                    audio_path = COALESCE(?4, audio_path)
+             WHERE id = ?1 AND status = 'transcribing' AND cancel_requested = 0",
+            params![id, error, duration, audio_path, now_ms],
+        )?;
+        Ok(changed == 1)
     }
 
     pub fn begin_live_finalization(&mut self, id: &str, now_ms: i64) -> rusqlite::Result<()> {
@@ -816,6 +921,67 @@ impl Store {
                     "UPDATE transcriptions SET status = ?2, completed_ms = ?3, error = ?4 WHERE id = ?1",
                     params![id, next.to_string(), now_ms, error],
                 )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Adopt timestamped archive names for sessions recorded before v0.3.3 so
+    /// a second session in the same folder cannot overwrite the first mix.
+    pub(crate) fn migrate_mixed_archives(&mut self, root: &Path) -> anyhow::Result<()> {
+        for record in self.list_history()? {
+            if !crate::backup_blocks::valid_library_path(&record.id) || record.id.contains('/') {
+                continue;
+            }
+            let directory = root.join("live").join(&record.id);
+            let entries = match std::fs::read_dir(&directory) {
+                Ok(entries) => entries.collect::<Result<Vec<_>, _>>()?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            let paths: Vec<_> = entries.iter().map(|entry| entry.path()).collect();
+            let stem = crate::live::mixed_archive_stem(
+                paths.iter().map(|path| path.as_path()),
+                record.created_ms,
+            );
+            let legacy_manifest = directory.join("tracks.json");
+            let manifest = directory.join(format!(
+                "tracks-{}.json",
+                stem.trim_start_matches("mixed-")
+            ));
+            if legacy_manifest.is_file() && !manifest.exists() {
+                std::fs::rename(legacy_manifest, manifest)?;
+            }
+            for extension in ["ogg", "wav", "flac", "mp3"] {
+                let old = directory.join(format!("mixed.{extension}"));
+                if !old.is_file() {
+                    continue;
+                }
+                let new = directory.join(format!("{stem}.{extension}"));
+                match std::fs::hard_link(&old, &new) {
+                    Ok(()) => (),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        if crate::backup_files::fingerprint(&old)?
+                            != crate::backup_files::fingerprint(&new)?
+                        {
+                            continue;
+                        }
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+                // Keep the old name valid until the database points to the new one.
+                let new_path = new.to_string_lossy();
+                let audio_matches = record
+                    .audio_path
+                    .as_deref()
+                    .is_some_and(|path| Path::new(path) == old);
+                let source_matches = Path::new(&record.source_path) == old;
+                self.connection.execute(
+                    "UPDATE transcriptions SET audio_path = CASE WHEN ?2 THEN ?4 ELSE audio_path END,
+                     source_path = CASE WHEN ?3 THEN ?4 ELSE source_path END WHERE id = ?1",
+                    params![record.id, audio_matches, source_matches, new_path],
+                )?;
+                std::fs::remove_file(old)?;
             }
         }
         Ok(())
@@ -1444,6 +1610,88 @@ mod tests {
     }
 
     #[test]
+    fn live_failure_keeps_archive_metadata_segments_and_retryability() {
+        let mut store = Store::memory().unwrap();
+        let mut record = transcription("live-failed", TranscriptionStatus::Queued);
+        record.kind = TranscriptionKind::Live;
+        store.enqueue(&record).unwrap();
+        store
+            .transition("live-failed", TranscriptionStatus::Preparing, 1, None)
+            .unwrap();
+        store
+            .transition("live-failed", TranscriptionStatus::Transcribing, 2, None)
+            .unwrap();
+        let segment = TranscriptSegment::new(
+            "live-failed",
+            0,
+            0.0,
+            1.0,
+            "уже распознано".into(),
+            SourceTrack::Microphone,
+            SegmentState::Final,
+        )
+        .unwrap();
+        store.append_segment(&segment).unwrap();
+        assert!(
+            store
+                .fail_live_archive(
+                    "live-failed",
+                    "asr failed",
+                    Some(7.5),
+                    Some("archive.flac"),
+                    9
+                )
+                .unwrap()
+        );
+        let failed = store.get("live-failed").unwrap().unwrap();
+        assert_eq!(failed.status, TranscriptionStatus::Failed);
+        assert_eq!(failed.error.as_deref(), Some("asr failed"));
+        assert_eq!(failed.audio_path.as_deref(), Some("archive.flac"));
+        assert_eq!(failed.duration_seconds, Some(7.5));
+        assert_eq!(failed.completed_ms, Some(9));
+        assert_eq!(store.segments("live-failed").unwrap(), [segment]);
+        // The retained archive keeps the failed live row retryable as a file job.
+        store.reset_for_retry("live-failed").unwrap();
+        let retried = store.get("live-failed").unwrap().unwrap();
+        assert_eq!(retried.status, TranscriptionStatus::Queued);
+        assert_eq!(retried.kind, TranscriptionKind::File);
+        assert_eq!(retried.source_path, "archive.flac");
+        assert_eq!(retried.audio_path.as_deref(), Some("archive.flac"));
+    }
+
+    #[test]
+    fn live_failure_never_overrides_a_cancelled_row() {
+        let mut store = Store::memory().unwrap();
+        let mut record = transcription("live-cancelled", TranscriptionStatus::Queued);
+        record.kind = TranscriptionKind::Live;
+        store.enqueue(&record).unwrap();
+        store
+            .transition("live-cancelled", TranscriptionStatus::Preparing, 1, None)
+            .unwrap();
+        store
+            .transition("live-cancelled", TranscriptionStatus::Transcribing, 2, None)
+            .unwrap();
+        store.request_cancel("live-cancelled", 3).unwrap();
+        assert!(
+            !store
+                .fail_live_archive(
+                    "live-cancelled",
+                    "asr failed",
+                    Some(2.0),
+                    Some("cancelled.flac"),
+                    4
+                )
+                .unwrap()
+        );
+        let row = store.get("live-cancelled").unwrap().unwrap();
+        assert_eq!(row.status, TranscriptionStatus::Transcribing);
+        assert_eq!(row.error, None);
+        assert!(row.audio_path.is_none());
+        assert!(row.duration_seconds.is_none());
+        assert!(store.is_cancelled("live-cancelled").unwrap());
+    }
+
+    #[test]
     fn finalization_state_survives_and_is_failed_on_recovery() {
         let mut store = Store::memory().unwrap();
         store
@@ -1755,5 +2003,100 @@ mod tests {
         );
         drop(waiter_store);
         remove_db_files(&path);
+    }
+
+    #[test]
+    fn notes_are_stored_independently_of_summary_and_transcript() {
+        let mut store = super::Store::memory().unwrap();
+        let job = transcription("notes", TranscriptionStatus::Completed);
+        store.enqueue_batch(&[job.clone()]).unwrap();
+        store.save_summary("notes", "summary text").unwrap();
+        store
+            .save_comments("notes", "![image](gigaam-image:abc.png) decision")
+            .unwrap();
+        assert_eq!(
+            store.load_comments("notes").unwrap(),
+            "![image](gigaam-image:abc.png) decision"
+        );
+        assert_eq!(store.load_summary("notes").unwrap(), "summary text");
+        assert!(store.segments("notes").unwrap().is_empty());
+        store.save_comments("notes", "").unwrap();
+        assert_eq!(store.load_comments("notes").unwrap(), "");
+        assert_eq!(store.load_comments("missing").unwrap(), "");
+    }
+
+    #[test]
+    fn mixed_archive_migration_renames_legacy_files_and_keeps_paths_valid() {
+        let root = std::env::temp_dir().join(format!("gigaam-mixed-{}", crate::new_id()));
+        let directory = root.join("live/session");
+        std::fs::create_dir_all(&directory).unwrap();
+        let old = directory.join("mixed.ogg");
+        let new = directory.join("mixed-example.ogg");
+        std::fs::write(&old, b"mix").unwrap();
+        std::fs::write(directory.join("microphone-example.ogg"), b"mic").unwrap();
+        std::fs::write(directory.join("tracks.json"), b"[]").unwrap();
+        let mut store = super::Store::open(root.join("test.sqlite")).unwrap();
+        let mut record = transcription("session", TranscriptionStatus::Completed);
+        record.source_path = old.to_string_lossy().into_owned();
+        record.audio_path = Some(record.source_path.clone());
+        store.enqueue_batch(&[record]).unwrap();
+        store.migrate_mixed_archives(&root).unwrap();
+        // A second run must be a no-op rather than an error.
+        store.migrate_mixed_archives(&root).unwrap();
+        let record = store.get("session").unwrap().unwrap();
+        assert_eq!(std::path::Path::new(&record.source_path), new);
+        assert_eq!(
+            record.audio_path.as_deref().map(std::path::Path::new),
+            Some(new.as_path())
+        );
+        assert!(!old.exists());
+        assert_eq!(std::fs::read(&new).unwrap(), b"mix");
+        assert!(directory.join("tracks-example.json").is_file());
+        assert!(!directory.join("tracks.json").exists());
+        let files = crate::backup_blocks::recording_audio_files(&root, &[record]).unwrap();
+        assert!(files
+            .iter()
+            .any(|(name, _)| name == "live/session/mixed-example.ogg"));
+        assert!(files
+            .iter()
+            .any(|(name, _)| name == "live/session/tracks-example.json"));
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn legacy_inline_base64_summary_survives_reopen_and_new_images_are_files() {
+        let root = std::env::temp_dir().join(format!("gigaam-legacy-image-{}", crate::new_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let database = root.join("library.sqlite3");
+        let legacy = "Старый текст ![image](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/6T0AAAAASUVORK5CYII=)";
+        {
+            let mut store = super::Store::open(&database).unwrap();
+            let job = transcription("legacy", TranscriptionStatus::Completed);
+            store.enqueue_batch(&[job]).unwrap();
+            store.save_summary("legacy", legacy).unwrap();
+        }
+        {
+            let store = super::Store::open(&database).unwrap();
+            // Backward compatibility: an already stored inline image is still readable.
+            assert_eq!(store.load_summary("legacy").unwrap(), legacy);
+        }
+        // A newly externalised note points at a file and keeps the text intact.
+        let externalised = crate::note_images::externalize(&root, legacy).unwrap();
+        assert!(!externalised.contains("base64"));
+        let name = crate::note_images::references(&externalised).next().unwrap();
+        assert!(root.join("images").join(name).is_file());
+        assert_eq!(crate::note_images::hydrate(&root, &externalised).unwrap(), legacy);
+        {
+            let store = super::Store::open(&database).unwrap();
+            store.save_summary("legacy", &externalised).unwrap();
+        }
+        let store = super::Store::open(&database).unwrap();
+        assert_eq!(store.load_summary("legacy").unwrap(), externalised);
+        assert!(crate::note_images::hydrate(&root, &store.load_summary("legacy").unwrap())
+            .unwrap()
+            .contains("data:image/png;base64"));
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

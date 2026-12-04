@@ -76,7 +76,7 @@ fn selected_process_tree_excludes_other_player_and_stops_on_exit() {
         )
     };
     let mut target = spawn("440");
-    let _other = spawn("997");
+    let mut other = spawn("997");
     let pid = Pid::from_u32(target.0.id());
     let mut system = System::new();
     system.refresh_processes_specifics(
@@ -112,7 +112,22 @@ fn selected_process_tree_excludes_other_player_and_stops_on_exit() {
         std::thread::sleep(Duration::from_millis(30));
     }
     std::fs::write(&marker, []).unwrap();
-    std::thread::sleep(Duration::from_millis(1850));
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !marker.with_file_name("440").exists() || !marker.with_file_name("997").exists() {
+        assert!(
+            target.0.try_wait().unwrap().is_none(),
+            "selected renderer exited before playback completed"
+        );
+        assert!(
+            other.0.try_wait().unwrap().is_none(),
+            "excluded renderer exited before playback completed"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "both renderers must finish playback"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     {
         let state = capture.lock().unwrap();
         let yes = tone_strength(&state.system, 440.);
@@ -128,10 +143,6 @@ fn selected_process_tree_excludes_other_player_and_stops_on_exit() {
         );
         assert!(state.microphone.is_empty());
     }
-    assert!(
-        marker.with_file_name("440").exists() && marker.with_file_name("997").exists(),
-        "both renderers must finish playback"
-    );
     target.0.kill().unwrap();
     target.0.wait().unwrap();
     let deadline = Instant::now() + Duration::from_secs(4);

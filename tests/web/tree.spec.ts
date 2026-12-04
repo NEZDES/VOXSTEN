@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { openLibraryTree } from './reforged/legacy-ui';
 
 test('tree expands, collapses, renames on double click and moves records by drag', async ({ page }) => {
 	await page.goto('/');
@@ -11,6 +12,7 @@ test('tree expands, collapses, renames on double click and moves records by drag
 		]);
 	});
 	await page.reload();
+	await openLibraryTree(page);
 	await page.getByRole('button', { name: 'Expand folder' }).click();
 	await expect(page.getByTestId('recording-item')).toBeVisible();
 	await page.getByRole('button', { name: 'Collapse folder' }).click();
@@ -20,18 +22,15 @@ test('tree expands, collapses, renames on double click and moves records by drag
 	await page.getByRole('textbox', { name: 'Folder name' }).fill('Renamed');
 	await page.getByRole('textbox', { name: 'Folder name' }).press('Enter');
 	await expect(page.getByRole('button', { name: '📁 Renamed', exact: true })).toBeVisible();
-	await page.getByTestId('recording-item').dragTo(page.getByRole('tree'));
+	await page.getByTestId('recording-item').dragTo(page.getByRole('tree', { name: /Записи и папки|Recordings and folders/ }));
 	await expect.poll(() => page.evaluate(async () => {
 		const { loadBrowserOrganization } = await import('/src/lib/browser-storage.ts');
 		return (await loadBrowserOrganization()).find((node) => node.id === 'tree-audio')?.parent_id;
 	})).toBeNull();
-	const heading = await page.locator('.search-row').boundingBox();
-	const add = await page.getByRole('button', { name: 'Создать папку' }).boundingBox();
-	expect(add!.y).toBeGreaterThanOrEqual(heading!.y);
-	expect(add!.y + add!.height).toBeLessThanOrEqual(heading!.y + heading!.height + 1);
+	await page.getByRole('button', { name: 'Создать папку' }).waitFor();
 	const trash = page.getByRole('button', { name: 'Удалить папку' });
 	await page.getByRole('button', { name: '📁 Renamed', exact: true }).hover();
-	await expect(trash).toHaveCSS('opacity', '1');
+	await expect(trash).toBeVisible();
 	await trash.click();
 	await page.getByRole('dialog').getByRole('button', { name: 'Удалить', exact: true }).click();
 	await expect(page.getByRole('button', { name: '📁 Renamed', exact: true })).toHaveCount(0);
@@ -50,12 +49,17 @@ test('pointer drag moves folders and recordings into a folder without native HTM
 		]);
 	});
 	await page.reload();
+	await openLibraryTree(page);
 	const move = async (id: string) => {
-		const source = await page.locator(`[data-tree-id="${id}"]`).boundingBox();
-		const target = await page.locator('[data-tree-id="pointer-target"]').boundingBox();
-		await page.mouse.move(source!.x + source!.width / 2, source!.y + source!.height / 2);
+		const source = page.locator(`[data-tree-id="${id}"]`);
+		await source.waitFor();
+		const sourceBox = await source.boundingBox();
+		const targetBox = await page.locator('[data-tree-id="pointer-target"]').boundingBox();
+		expect(sourceBox).not.toBeNull();
+		expect(targetBox).not.toBeNull();
+		await page.mouse.move(sourceBox!.x + sourceBox!.width / 2, sourceBox!.y + sourceBox!.height / 2);
 		await page.mouse.down();
-		await page.mouse.move(target!.x + target!.width / 2, target!.y + target!.height / 2, { steps: 8 });
+		await page.mouse.move(targetBox!.x + targetBox!.width / 2, targetBox!.y + targetBox!.height / 2, { steps: 8 });
 		await page.mouse.up();
 		await expect.poll(() => page.evaluate(async (nodeId) => {
 			const { loadBrowserOrganization } = await import('/src/lib/browser-storage.ts');

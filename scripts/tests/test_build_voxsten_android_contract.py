@@ -81,10 +81,32 @@ class BuildScriptContract(unittest.TestCase):
         self.assertIsNone(re.search(r'(?i)\bapksigner\b|\bjarsigner\b|\bkeytool\b', self.text))
         self.assertIsNone(re.search(r'(?i)\badb(\.exe)?\b', self.text))
         self.assertIsNone(re.search(r'(?i)flutter\s+build|gradlew', self.text))
-        self.assertIsNone(re.search(r'(?i)Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer', self.text))
+        self.assertIsNone(re.search(r'(?i)Invoke-RestMethod|Start-BitsTransfer|\bcurl\b|\bwget\b', self.text))
         self.assertIsNone(re.search(r'(?i)Start-Process', self.text))
         self.assertIsNone(re.search(r'&\s*\$Rustup\s+target\s+add', self.text))
         self.assertIsNone(re.search(r'(?i)\.onnx\b|/models\b', self.text))
+
+    def test_only_download_is_the_hash_pinned_ort_aar(self):
+        # The header documents exactly one network fetch: the pinned ONNX
+        # Runtime AAR. Anything else must stay out of this script.
+        self.assertRegex(
+            self.text,
+            r'(?i)downloads only the pinned ONNX Runtime AAR',
+        )
+        fetches = re.findall(r'(?im)^[^\r\n]*Invoke-WebRequest[^\r\n]*$', self.text)
+        self.assertEqual(len(fetches), 1, fetches)
+        self.assertIn('$url', fetches[0])
+        self.assertIn('$aar.download', fetches[0])
+        self.assertRegex(
+            self.text,
+            r'(?m)^\s*\$url\s*=\s*"https://repo\.maven\.apache\.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/\$OrtVersion/onnxruntime-android-\$OrtVersion\.aar"\s*$',
+        )
+        self.assertRegex(self.text, r"(?m)^\$OrtAarSha256\s*=\s*'[0-9a-f]{64}'\s*$")
+        # The fetched bytes are hashed and compared to the pin before use.
+        self.assertRegex(
+            self.text,
+            r'(?s)Invoke-WebRequest.{0,400}?Get-FileHash -LiteralPath "\$aar\.download".{0,200}?\$OrtAarSha256',
+        )
 
 
 if __name__ == '__main__':

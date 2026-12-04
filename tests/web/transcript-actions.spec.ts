@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { openLibraryTree } from './reforged/legacy-ui';
 
 test('folders start collapsed and transcript clear preserves recording', async ({ page }) => {
 	await page.goto('/');
@@ -9,6 +10,7 @@ test('folders start collapsed and transcript clear preserves recording', async (
 		await s.putSegment({ version: 1, session_id: 'actions', segment_id: 'segment', track_id: 'file', seq: 0, start_seconds: 0, end_seconds: 1, text: 'Text to clear', final: true, revision: 1, idempotency_key: 'actions:segment' });
 	});
 	await page.reload();
+	await openLibraryTree(page);
 	await expect(page.getByTestId('recording-item')).toHaveCount(0);
 	await page.getByRole('button', { name: 'Expand folder' }).click();
 	await page.getByTestId('recording-item').click();

@@ -2,6 +2,7 @@
 // for information about these interfaces
 declare global {
 	const __APP_VERSION__: string;
+	const __APP_EDITION__: string;
 	const __BUILD_ID__: string;
 
 	namespace App {

@@ -182,6 +182,11 @@ const CUDA13_DLLS: &[&str] = &[
     "cudnn_heuristic64_9.dll",
     "cudnn_adv64_9.dll",
     "cudnn_cnn64_9.dll",
+    // cuDNN loads these lazily for FP32 convolutions. Loading the main DLL by
+    // absolute path does not retain its directory for subsequent LoadLibrary
+    // calls, so keep these handles alive alongside the other cuDNN engines.
+    "cudnn_ext64_9.dll",
+    "cudnn_engines_tensor_ir64_9.dll",
     "cudnn_engines_precompiled64_9.dll",
     "cudnn_engines_runtime_compiled64_9.dll",
 ];
@@ -1475,6 +1480,22 @@ mod tests {
         assert_eq!(gpu_candidates_for(&dml, None), vec![GpuCandidate::DirectMl]);
     }
 
+    #[test]
+    fn cuda_runtime_requires_fp32_deferred_cudnn_engines() {
+        let dir = std::env::temp_dir().join(format!("voxsten-cudnn-{}", crate::new_id()));
+        fs::create_dir_all(&dir).unwrap();
+        for name in CUDA13_DLLS {
+            fs::write(dir.join(name), []).unwrap();
+        }
+        assert!(is_cuda_runtime_installed(&dir));
+        for name in ["cudnn_ext64_9.dll", "cudnn_engines_tensor_ir64_9.dll"] {
+            fs::remove_file(dir.join(name)).unwrap();
+            assert!(!is_cuda_runtime_installed(&dir), "must require {name}");
+            fs::write(dir.join(name), []).unwrap();
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn verify_cuda_runtime_reports_unsupported_platform_instead_of_fake_success() {
@@ -1514,10 +1535,12 @@ mod tests {
         verify_cuda_runtime(&dest, 0)
             .expect("CUDA runtime must execute an ONNX tensor on the GPU");
 
-        let asr_model = models.join("v3_e2e_ctc.int8.onnx");
+        let model_name = std::env::var("VOXSTEN_CUDA_TEST_MODEL")
+            .unwrap_or_else(|_| "v3_e2e_ctc.onnx".to_string());
+        let asr_model = models.join(&model_name);
         assert!(
             asr_model.is_file(),
-            "verified INT8 weights are required at {}",
+            "verified weights are required at {}",
             asr_model.display()
         );
         let cfg = DeviceConfig {
@@ -1525,7 +1548,7 @@ mod tests {
             preferred_gpu: PreferredGpuProvider::Cuda,
             ..Default::default()
         };
-        let built = build_asr_session(&asr_model, &cfg, Some(&dest), None, None)
+        let mut built = build_asr_session(&asr_model, &cfg, Some(&dest), None, None)
             .expect("GPU-only CUDA ASR session must be built");
         println!(
             "CUDA_SESSION provider={} device={} cold_ms={} fallback={:?}",
@@ -1537,5 +1560,23 @@ mod tests {
             "GPU-only must not report a fallback: {:?}",
             built.fallback_reason
         );
+        // The small runtime probe has no convolution. Exercise the exact
+        // live chunk shapes that failed in the encoder's first Conv1d.
+        for frames in [131usize, 259, 336, 423, 131] {
+            let features = ort::value::Tensor::from_array((
+                [1usize, 64, frames],
+                vec![0f32; 64 * frames].into_boxed_slice(),
+            ))
+            .unwrap();
+            let lengths = ort::value::Tensor::from_array(([1usize], vec![frames as i64])).unwrap();
+            built
+                .session
+                .run(ort::inputs![
+                    "features" => features,
+                    "feature_lengths" => lengths,
+                ])
+                .unwrap_or_else(|err| panic!("CUDA Conv failed at {frames} frames: {err}"));
+            println!("CUDA_CONV_PASS frames={frames}");
+        }
     }
 }

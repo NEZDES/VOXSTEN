@@ -1,0 +1,122 @@
+/* VØXSTEN Industrial Editorial. Presentation only; shared tokens precede screen work. */
+html body {
+ --bg:#141414; --surface:#202020; --surface-2:#191919; --surface-3:#2a2a2a;
+ --surface2:var(--surface-2); --surface-hover:#2a2a2a; --rail:#191919; --panel:#202020;
+ --border:#3b3b3b; --hairline:rgb(255 255 255 / 9%); --text:#ededed;
+ --muted:#b0b0b0; --text-muted:var(--muted); --text-faint:#969696; --muted-2:#969696;
+ --accent:#8f2445; --accent-fill:#8f2445; --accent-hover:#a83054; --accent-bright:#e9afbf;
+ --accent-text:var(--accent-bright); --accent-soft:rgb(143 36 69 / 15%); --accent-border:#82364b;
+ --on-accent:#fff; --focus:#e9afbf;
+ --display-bg:#101010; --display-text:#ededed; --display-muted:#a8a8a8; --display-border:#3b3b3b;
+ --radius-sm:3px; --radius-md:5px; --radius-lg:7px;
+ --sans:'Segoe UI','Segoe UI Variable Text',Arial,system-ui,sans-serif;
+ --mono:'Cascadia Mono',Consolas,'Courier New',monospace; --serif:Georgia,'Times New Roman',serif;
+ --label:var(--sans); --control:36px; --control-sm:32px; --icon-btn:36px;
+ --shadow-pop:0 12px 30px rgb(0 0 0 / 30%); --rail-w:176px;
+}
+html body[data-theme='light'] {
+ --bg:#dcdcdc; --surface:#eee; --surface-2:#e3e3e3; --surface-3:#fafafa;
+ --surface-hover:#fafafa; --rail:#d3d3d3; --panel:#eee; --border:#bdbdbd;
+ --hairline:rgb(0 0 0 / 10%); --text:#202020; --muted:#565656; --text-faint:#666; --muted-2:#666;
+ --accent:#8f2445; --accent-fill:#8f2445; --accent-hover:#a83054; --accent-bright:#7e1d3b;
+ --accent-soft:rgb(143 36 69 / 9%); --accent-border:#b47c8d; --focus:#8f2445;
+ --shadow-pop:0 12px 30px rgb(0 0 0 / 16%);
+}
+@media(prefers-color-scheme:light){html body:not([data-theme]) {
+ --bg:#dcdcdc; --surface:#eee; --surface-2:#e3e3e3; --surface-3:#fafafa;
+ --surface-hover:#fafafa; --rail:#d3d3d3; --panel:#eee; --border:#bdbdbd;
+ --hairline:rgb(0 0 0 / 10%); --text:#202020; --muted:#565656; --text-faint:#666; --muted-2:#666;
+ --accent-bright:#7e1d3b; --accent-soft:rgb(143 36 69 / 9%); --accent-border:#b47c8d; --focus:#8f2445;
+}}
+html body :is(button,input,select,textarea,summary){font-family:var(--sans)}
+html body button { border-radius:var(--radius-sm); box-shadow:inset 0 1px 0 rgb(255 255 255 / 4%); }
+html body button:active:not(:disabled){box-shadow:inset 0 1px 3px rgb(0 0 0 / 18%);transform:translateY(1px)}
+html body .ui-btn {font-weight:600;letter-spacing:.01em}
+html body .ui-badge {border-radius:3px;font-size:11px}
+html body :is(.ui-title,.ui-display){font:600 clamp(22px,2.1vw,30px)/1.2 var(--sans);letter-spacing:-.025em}
+html body :is(progress,meter){border-radius:1px}
+html body input[type='checkbox']{border-radius:2px}
+html body input[type='range']::-webkit-slider-runnable-track{border-radius:1px}
+html body input[type='range']::-webkit-slider-thumb{border-radius:2px;width:12px;height:18px;margin-top:-8px}
+html body input[type='range']::-moz-range-track{border-radius:1px}
+html body input[type='range']::-moz-range-thumb{border-radius:2px;width:10px;height:16px}
+html body :is(.ui-panel,.ui-empty,.ui-dropzone){border-radius:var(--radius-md)}
+html body :is(.ui-eyebrow,.ui-meta,.ui-timecode){font-variant-numeric:tabular-nums}
+@media(max-width:740px),(pointer:coarse){html body{--control:44px;--control-sm:36px;--icon-btn:44px}}
+
+/* Instrument chassis and a single main scroll surface. */
+:root { --nav-width:176px; --capture-height:132px; }
+html body .app-shell.app-shell {grid-template-rows:var(--capture-height) auto minmax(0,1fr)}
+html body .app-shell.app-shell > .topbar {height:var(--capture-height);min-height:var(--capture-height);padding:10px 16px;box-sizing:border-box;background:var(--surface-2);border-bottom:1px solid var(--border);gap:10px}
+html body .app-shell.app-shell .workspace-location {display:none}
+html body .app-shell.app-shell .topbar-center {display:flex;margin:0;gap:0;flex:1;min-width:0;justify-content:stretch}
+html body .app-shell.app-shell .topbar-center > .capture-bar {width:100%;max-width:none}
+html body .app-shell.app-shell > .model-banner {top:var(--capture-height);border-radius:var(--radius-sm);max-width:min(440px,calc(100% - 32px));box-shadow:var(--shadow-pop)}
+html body .app-shell.app-shell #recording-options-popover {top:calc(var(--capture-height) + 8px);max-height:calc(100dvh - var(--capture-height) - 88px)}
+html body .app-rail .rail-nav button .key-text {white-space:normal;overflow:visible;text-overflow:clip;line-height:1.3}
+html body .app-shell .library-workspace .library-search input {border:0;background:transparent;box-shadow:none;padding:0;outline-offset:3px}
+html body .app-shell.document-open > .sidebar-resizer {top:var(--capture-height)}
+html body .app-shell.app-shell .library-heading {padding:20px 16px 16px}
+html body .app-shell.app-shell .library-heading h2 {font:600 17px/1.2 var(--sans);margin-bottom:5px}
+html body .app-shell.app-shell .tree-row .item {border-radius:3px;padding:10px 8px;min-height:64px}
+html body .app-shell.app-shell .tree-delete {opacity:.65}
+html body .app-shell.app-shell .tree-row .item-meta {font:11px/1.5 var(--mono);gap:8px}
+
+/* Editorial transcript, instrument chrome. */
+html body .app-shell.app-shell .document-head {padding:24px 28px 0;gap:14px}
+html body .app-shell.app-shell .document-title h1 {font:400 clamp(25px,2.2vw,32px)/1.25 var(--serif);letter-spacing:-.025em;margin:0}
+html body .app-shell.app-shell .document-tabs {border:0;border-bottom:1px solid var(--border);padding:0;gap:4px;border-radius:0;background:transparent}
+html body .app-shell.app-shell .document-tabs button {border-radius:3px 3px 0 0;min-height:36px}
+html body .app-shell.app-shell .document-tabs button.active {background:var(--surface);color:var(--text);box-shadow:inset 0 -2px 0 var(--accent)}
+html body .app-shell.app-shell .document-tabs button:first-child::before {content:none}
+html body .app-shell main .transcript {padding:24px 28px 36px}
+html body .app-shell.app-shell .transcript > div:not(.proofread-pane) {max-width:900px}
+html body .app-shell.app-shell .transcript .segment {border:0;border-left:2px solid transparent;border-bottom:1px solid var(--hairline);border-radius:0;grid-template-columns:84px minmax(0,1fr);gap:18px;padding:16px 12px 20px;min-height:100px;box-sizing:border-box}
+html body .app-shell.app-shell .transcript .segment .seg-play {left:12px;top:60px;width:28px;height:28px;opacity:1;border:1px solid var(--border);border-radius:3px;background:var(--surface);color:var(--muted)}
+html body .app-shell.app-shell .transcript .segment.playing {background:var(--accent-soft);border-left-color:var(--accent)}
+html body .app-shell.app-shell .speaker-meta time {color:var(--muted);font:12px/1.4 var(--mono)}
+html body .app-shell.app-shell .speaker-meta .speaker-name {font:600 11px/1.5 var(--sans)}
+html body .app-shell.app-shell .transcript .seg-body .seg-text {font:400 18px/1.8 var(--serif);box-shadow:none}
+html body .app-shell.app-shell .transcript .seg-body .seg-text:active {transform:none;box-shadow:none}
+html body .app-shell.app-shell .transcript .segment.playing time {color:var(--accent-bright)}
+html body .app-shell main > footer {padding:12px 28px;background:var(--surface);gap:8px}
+html body .app-shell.app-shell footer :is(button,summary) {border-radius:3px;min-height:36px}
+html body .app-shell.app-shell footer .mode-switch {border-radius:3px!important}
+html body .app-shell.app-shell .processing-body {border-radius:3px}
+html body .app-shell.app-shell .outline-menu {border-radius:var(--radius-md);box-shadow:var(--shadow-pop)}
+
+/* Comparison shell and engineering dialogs. Components own their internals. */
+html body .app-shell.app-shell .compare-view {padding:24px 28px;column-gap:24px;row-gap:20px}
+html body .app-shell.app-shell .view-head h1 {font:600 26px/1.2 var(--sans);letter-spacing:-.025em}
+html body .app-shell.app-shell .view-head p:last-child {font-size:12px;margin:6px 0 0}
+html body .app-shell.app-shell .compare-view .masthead h2 {font-family:var(--sans)}
+html body .app-shell.app-shell .compare-empty {grid-column:1/-1;background:var(--surface-2);border:1px dashed var(--border);padding:32px 24px;border-radius:5px;text-align:left;box-sizing:border-box}
+html body :is(.modal,.drive-modal,.restore-modal) {border-radius:7px;box-shadow:var(--shadow-pop);background:var(--surface);border-color:var(--border);padding:24px;max-width:calc(100vw - 32px);max-height:calc(100dvh - 40px);overflow:auto;box-sizing:border-box}
+html body :is(.modal h2,.drive-modal h2,.restore-modal h2) {font:600 21px/1.25 var(--sans);letter-spacing:-.02em}
+html body :is(.modal-backdrop,.settings-backdrop) {backdrop-filter:none;background:rgb(0 0 0 / 55%)}
+html body :is(.toast,.notification-toast,.merge-prompt) {background:var(--surface);border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:3px;box-shadow:var(--shadow-pop);color:var(--text);font:13px/1.5 var(--sans);max-width:calc(100vw - 32px);box-sizing:border-box}
+html body :is(.toast,.notification-toast) {z-index:100}
+html body :is(.context-menu,.menu-popup) {background:var(--surface);border:1px solid var(--border);border-radius:5px;box-shadow:var(--shadow-pop)}
+html body .settings-region {top:var(--capture-height)}
+html body .settings-region :is(h2,h3) {font-family:var(--sans)}
+
+@media(max-width:960px){:root{--nav-width:0px}html body .app-shell.app-shell{height:calc(100dvh - 64px)}}
+@media(max-width:740px){
+ :root{--capture-height:146px}
+ html body .app-shell.app-shell > .topbar{padding:8px 10px;gap:0}
+ html body .app-shell.app-shell .topbar-center{display:flex}
+ html body .app-shell.app-shell .header-actions{display:none}
+ html body .app-shell.app-shell .document-head{padding:18px 14px 0;gap:12px}
+ html body .app-shell.app-shell .document-title h1{font-size:25px}
+ html body .app-shell main .transcript{padding:18px 10px 24px}
+ html body .app-shell.app-shell .transcript .segment{grid-template-columns:60px minmax(0,1fr);gap:10px;padding:12px 6px 18px;min-height:106px}
+ html body .app-shell.app-shell .transcript .segment .seg-play{left:6px;top:66px;width:30px;height:30px}
+ html body .app-shell.app-shell .transcript .seg-body .seg-text{font-size:17px;line-height:1.75}
+ html body .app-shell.app-shell .document-tabs button{font-size:11px;padding:8px 4px;min-height:44px}
+ html body .app-shell.app-shell .compare-view{padding:20px 14px}
+ html body .app-shell.app-shell .view-head h1{font-size:24px}
+ html body .app-shell main > footer{padding:10px 14px;flex-wrap:wrap}
+ html body .app-shell.app-shell footer :is(button,summary){min-height:44px}
+ html body .app-shell.library-view.tree-browse > .sessions-pane{top:var(--capture-height)}
+ html body :is(.modal,.drive-modal,.restore-modal){padding:20px}
+}

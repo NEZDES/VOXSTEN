@@ -34,7 +34,7 @@ fn edit_distance(a: &str, b: &str) -> usize {
 
 #[test]
 #[ignore = "requires explicitly provided pinned models; run with --ignored"]
-fn chunk_fed_live_retains_three_phrase_anchors_on_each_track() {
+fn tail_fed_live_retains_three_phrase_anchors_on_each_track_after_capture_trim() {
     let model =
         PathBuf::from(std::env::var_os("GIGAAM_TEST_MODELS").expect("set GIGAAM_TEST_MODELS"));
     let path =
@@ -44,7 +44,10 @@ fn chunk_fed_live_retains_three_phrase_anchors_on_each_track() {
         .samples::<i16>()
         .map(|s| s.unwrap() as f32 / 32768.0)
         .collect();
-    let audio: Vec<f32> = source.iter().flat_map(|sample| [*sample; 3]).collect();
+    let mut audio: Vec<f32> = source.iter().flat_map(|sample| [*sample; 3]).collect();
+    // Cross the real capture retention threshold (>40 s, retained 35 s).
+    // Trailing silence must not create extra transcript segments.
+    audio.resize(audio.len() + 48_000 * 10, 0.0);
     let job = Transcription {
         id: "file-reference".into(),
         kind: TranscriptionKind::File,
@@ -96,8 +99,21 @@ fn chunk_fed_live_retains_three_phrase_anchors_on_each_track() {
                 let mut emitted = 0.0;
                 let mut quiet = 0.0;
                 let mut all = Vec::new();
+                let mut capture = Vec::new();
+                let mut base = 0;
+                let mut previous_end = 0;
                 for end in (step..audio.len() + step).step_by(step) {
-                    scanner.push(&audio[..end.min(audio.len())], 0).unwrap();
+                    let end = end.min(audio.len());
+                    capture.extend_from_slice(&audio[previous_end..end]);
+                    previous_end = end;
+                    if capture.len() > 48_000 * 40 {
+                        let remove = capture.len() - 48_000 * 35;
+                        capture.drain(..remove);
+                        base += remove;
+                    }
+                    // Same new-tail contract used by both production loops.
+                    let from = scanner.fed_input().max(base).min(end);
+                    scanner.push(&capture[from - base..], from).unwrap();
                     let (segments, next, silence) = processor
                         .transcribe_live_ready(
                             &mut scanner,
@@ -114,6 +130,7 @@ fn chunk_fed_live_retains_three_phrase_anchors_on_each_track() {
                     quiet = silence;
                     scanner.discard_before(emitted.max(quiet));
                 }
+                assert!(base > 0, "test must exercise capture eviction");
                 scanner.finish().unwrap();
                 let (segments, _, _) = processor
                     .transcribe_live_ready(

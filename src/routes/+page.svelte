@@ -6,6 +6,8 @@
 	import { open, save } from '@tauri-apps/plugin-dialog';
 	import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
 	import { isTauriRuntime } from '#lib/runtime.ts';
+	import type { RuntimeTelemetry } from '#lib/contracts.ts';
+	import { createRuntimeTelemetryPoller } from '#lib/ui/runtime-telemetry.ts';
 	import { groupSentenceSegments } from '#lib/sentence-groups.ts';
 	import { recordingCount } from '#lib/ui/plural.ts';
 	import Dropdown from '#lib/Dropdown.svelte';
@@ -23,6 +25,7 @@
 	import AsrCompare from '#lib/AsrCompare.svelte';
 	import MarkdownEditor from '#lib/MarkdownEditor.svelte';
 	import { drivePresence } from '#lib/drive-presence.ts';
+	import LibraryBackupPanel from '#lib/ui/LibraryBackupPanel.svelte';
 	import { driveFolders } from '#lib/drive-folders.ts';
 	import { savedRecordingFormat, saveRecordingFormat, DEFAULT_RECORDING_FORMAT } from '#lib/recording-format.ts';
 	import { mergeBrowserOrganization } from '#lib/browser-storage.ts';
@@ -33,17 +36,25 @@
 	import { RemoteEngine } from '#lib/remote-engine.ts';
 	import { replayToRemote } from '#lib/archive-replay.ts';
 	import { runtimeCapabilities } from '#lib/runtime-capabilities.ts';
+	import { createRecorderFailure, formatRecorderFailure, isVisibleRecorderFailure, type RecorderFailure, type RecorderFailureKind } from '#lib/recorder-failure.ts';
 	import { onMount, tick } from 'svelte';
 	import AppRail from '#lib/ui/AppRail.svelte';
 	import HomeWorkspace from '#lib/ui/HomeWorkspace.svelte';
+	import CaptureBar from '#lib/ui/CaptureBar.svelte';
+	import RecordingOptionsPopover from '#lib/ui/RecordingOptionsPopover.svelte';
 	import HistoryWorkspace from '#lib/ui/HistoryWorkspace.svelte';
+	import ErrorNotice from '#lib/ui/ErrorNotice.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
-	import { profileLabel } from '#lib/ui/catalog-copy.js';
+	import { profileLabel, modelTitle } from '#lib/ui/catalog-copy.js';
 	import AudioPlayer from '#lib/ui/AudioPlayer.svelte';
 	import SettingsWorkspace from '#lib/ui/SettingsWorkspace.svelte';
+	import { applyUiScale, loadUiScale, saveUiScale, type UiScale } from '#lib/ui/ui-scale.ts';
+	import { isCaptureSource, captureSourceLabel, sourceHasMicrophone, sourceHasSystem, sourceUsesApplication, type CaptureSource } from '#lib/ui/capture-sources.ts';
 	import '#lib/ui/workstation.css';
 	import '#lib/ui/shell.css';
 	import '#lib/ui/settings.css';
+	import '#lib/ui/industrial.css';
+	import '#lib/ui/adaptive.css';
 
 	type Status = 'queued' | 'preparing' | 'transcribing' | 'completed' | 'cancelled' | 'failed' | 'interrupted';
 	type Item = { id: string; kind: 'file' | 'live'; source_filename: string; source_path: string; audio_path?: string; created_ms: number; status: Status; error?: string; duration_seconds?: number; model_version?: string; completed_chunks: number; total_chunks?: number };
@@ -79,8 +90,14 @@
 	let timelineMarkers = $derived(buildTimeline(sentenceView ? sentenceGroups.map(group => group[0].segment) : segments));
 	let query = $state('');
 	let error = $state('');
+	// Recorder failures are deliberately separate from the transient toast:
+	// they stay visible across status changes and auto-stop until dismissed.
+	let recorderFailure = $state.raw<RecorderFailure | null>(null);
+	let dismissedFailureAt = 0;
 	let locale = $state<'ru' | 'en'>('ru');
 	let preferencesReady = $state(false);
+	let uiScale = $state<UiScale>('auto');
+	$effect(() => { if (preferencesReady) applyUiScale(uiScale); });
 	$effect(() => {
 		if (!preferencesReady) return;
 		document.documentElement.lang = locale;
@@ -113,6 +130,7 @@
 	}
 	let segmentRequest = 0;
 	let recording = $state(false);
+	let activeRecordingId = $state('');
 	let finalizing = $state(false);
 	let captureHealth = $state('');
 	let modelReady = $state(true);
@@ -120,7 +138,7 @@
 	let paused = $state(false);
 	let pausedElapsed = $state(0);
 	type BrowserSource = 'system_and_microphone' | 'system' | 'microphone';
-	type LiveSource = BrowserSource | 'application' | 'application_and_microphone';
+	type LiveSource = CaptureSource;
 	type CaptureApp = {
 		pid: number;
 		started: number;
@@ -133,7 +151,7 @@
 		is_system?: boolean;
 		warning?: string | null;
 	};
-	let liveSource = $state<LiveSource>('system_and_microphone');
+	let liveSource = $state<LiveSource>('microphone');
 	let appCaptureSupported = $state(false);
 	let captureApps = $state<CaptureApp[]>([]);
 	let captureAppPid = $state('');
@@ -152,8 +170,7 @@
 		})
 	);
 	let sourceChosen = false;
-	type HomeSource = 'microphone' | 'system' | 'application' | 'file';
-	let homeSource = $state<HomeSource>('microphone');
+	type HomeSource = CaptureSource | 'file';
 	let primaryView = $state<'home' | 'history' | 'compare'>('home');
 	let treeBrowse = $state(false);
 	type RecordShortcut = { enabled: boolean; accelerator: string | null; warning?: string | null };
@@ -193,10 +210,10 @@
 	let appsError = $state('');
 	const lastAppKey = 'gigaam-last-capture-app';
 	let appSource = $derived(isApplicationSource(liveSource));
-	let showMicrophone = $derived(liveSource !== 'system' && liveSource !== 'application');
+	let showMicrophone = $derived(sourceHasMicrophone(liveSource));
 	let captureApp = $derived(captureApps.find((app) => String(app.pid) === captureAppPid));
 	function isApplicationSource(source: LiveSource): source is 'application' | 'application_and_microphone' {
-		return source === 'application' || source === 'application_and_microphone';
+		return sourceUsesApplication(source);
 	}
 	async function refreshCaptureApps(restoreLast = true) {
 		if (appsLoading || recording) return;
@@ -217,12 +234,13 @@
 		} finally { appsLoading = false; }
 	}
 	function chooseSource(value: string) {
-		liveSource = value as LiveSource;
+		if (!isCaptureSource(value) || recording || finalizing || busy || (sourceUsesApplication(value) && !appCaptureSupported)) return;
+		liveSource = value;
 		sourceChosen = true;
 		if (isApplicationSource(liveSource)) void refreshCaptureApps();
 	}
-	function chooseCaptureApp(event: Event & { currentTarget: HTMLSelectElement }) {
-		captureAppPid = event.currentTarget.value;
+	function chooseCaptureApp(value: string) {
+		captureAppPid = value;
 		const app = captureApps.find((entry) => String(entry.pid) === captureAppPid);
 		if (app) localStorage.setItem(lastAppKey, app.exe.toLowerCase());
 		else localStorage.removeItem(lastAppKey);
@@ -273,10 +291,20 @@
 		installed: boolean;
 	};
 	let asrCatalog = $state<{ selected: string; variants: AsrVariant[] } | null>(null);
+	let selectedCaptureModelLabel = $derived.by(() => {
+		const catalog = asrCatalog;
+		if (!catalog?.selected) return locale === 'ru' ? 'Модель не выбрана' : 'No model selected';
+		const variant = catalog.variants.find((candidate) => candidate.id === catalog.selected);
+		return modelTitle(catalog.selected, locale, variant?.display_name || catalog.selected)
+			.replace(/^(Стандарт|Полная точность|Компактная|Расширенная|Standard|Full precision|Compact|Large) · /, '')
+			.replace(/\((INT8|FP32)\)$/, '· $1');
+	});
 	let asrCatalogLoading = $state(false);
 	let asrCatalogError = $state('');
 	let asrAction = $state('');
 	let asrDownloadPending = $state(false);
+	let asrDownloadVariant = $state('');
+
 
 	type DeviceMode = 'auto' | 'gpu_only' | 'cpu_only';
 	type PreferredGpuProvider = 'auto' | 'cuda' | 'direct_ml';
@@ -381,6 +409,8 @@
 	};
 
 	let gpuStatus = $state<GpuStatusReport | null>(null);
+	/** Live cached sampler snapshot for the capture strip; gpuStatus stays Settings-only. */
+	let runtimeTelemetry = $state<RuntimeTelemetry | null>(null);
 	let deviceConfig = $state<DeviceConfig>({
 		mode: 'auto',
 		preferred_gpu: 'auto',
@@ -423,7 +453,7 @@
 	let externalSttApiKey = $state('');
 	let externalSttModels = $state<string[]>([]);
 	let externalSttBusy = $state(false);
-	let inspectorTab = $state<'text' | 'summary' | 'proofread'>('text');
+	let inspectorTab = $state<'text' | 'summary' | 'proofread' | 'notes'>('text');
 	let proofreadText = $state('');
 	let proofreadFor = $state('');
 	let proofreadBusy = $state(false);
@@ -446,25 +476,10 @@
 	let captureExitNotice = $state('');
 	let timelineFilter = $state<'all' | 'decisions'>('all');
 
-	function rmsDb(level: number): string {
-		if (!level || level <= 0.0001) return '-∞ dB';
-		return `${Math.max(-60, Math.round(20 * Math.log10(level)))} dB`;
-	}
-	function providerBadgeLabel(status: GpuStatusReport | null): string {
-		if (!status) return 'GPU…';
-		const dev = status.active_device || status.gpus[0]?.name || '';
-		const shortDev = dev.replace('NVIDIA GeForce ', '').trim();
-		const prov = status.active_provider;
-		if (prov === 'CUDAExecutionProvider') return `${shortDev || 'GPU'} · CUDA`;
-		if (prov === 'DmlExecutionProvider') return `${shortDev || 'GPU'} · DirectML`;
-		if (prov === 'CPUExecutionProvider') return status.fallback_reason ? 'CPU (Fallback)' : 'CPU';
-		if (status.config.mode === 'cpu_only') return 'CPU (Forced)';
-		if (status.cuda_available_now) return `${shortDev || 'GPU'} · CUDA ready`;
-		if (status.directml_available_now) return `${shortDev || 'GPU'} · DirectML ready`;
-		return 'CPU';
-	}
+
 	async function refreshWorkstationState() {
 		if (browserMode) return;
+		void refreshAsrCatalog();
 		void invoke<GpuStatusReport>('gpu_status').then((v) => { if (v) gpuStatus = v; }).catch((cause) => { cudaError = String(cause); });
 		void invoke<DeviceConfig>('get_device_config').then((v) => { if (v) deviceConfig = v; }).catch(() => {});
 		void invoke<WorkstationProfile[]>('list_profiles').then((v) => { if (Array.isArray(v)) profiles = v; }).catch(() => {});
@@ -623,8 +638,14 @@
 			if (variant.installed) {
 				await invoke('select_asr_model', { variant: variant.id });
 				await refreshAsrCatalog();
+				if (variant.backend === 'onnx-asr-sidecar') {
+					await installSidecarRuntime();
+					if (sidecarError) asrCatalogError = sidecarError;
+				}
 			} else {
 				await invoke('download_model', { variant: variant.id });
+				asrDownloadVariant = variant.id;
+
 				asrDownloadPending = true;
 			}
 		} catch (cause) { asrCatalogError = String(cause); }
@@ -641,6 +662,7 @@
 	let savedApiModels: string[] = [];
 	let savedTheme = $state<'system' | 'dark' | 'light'>('system');
 	let savedLocale = $state<'ru' | 'en'>('ru');
+	let savedUiScale = $state<UiScale>('auto');
 	let settingsGeneration = 0;
 	function openSettings(section?: string) {
 		if (summarySettingsOpen) {
@@ -654,6 +676,7 @@
 		savedApiModels = [...summaryApiModels];
 		savedTheme = theme;
 		savedLocale = locale;
+		savedUiScale = uiScale;
 		if (section && isSettingsSection(section)) settingsTab = section;
 		summarySettingsOpen = true;
 		asrCatalogError = '';
@@ -667,6 +690,7 @@
 		summaryApiModels = savedApiModels;
 		setTheme(savedTheme);
 		locale = savedLocale;
+		uiScale = savedUiScale;
 		summaryApiKey = '';
 		externalSttApiKey = '';
 		summarySettingsOpen = false;
@@ -692,6 +716,7 @@
 				await invoke('set_phrase_recognition', { enabled: sentenceView });
 				await saveWorkstationPrefs();
 			}
+			saveUiScale(uiScale);
 			summaryApiKey = ''; summarySettingsOpen = false;
 		} catch { error = locale === 'ru' ? 'Не удалось сохранить настройки' : 'Could not save settings'; }
 	}
@@ -914,6 +939,22 @@
 	let browserAudioUrl = '';
 	let browserDownloadName = $state('recording.webm');
 	let recognitionStage = $state('');
+	let exportingAudio = $state(false);
+	const audioExportFormats = [{value:'wav', label:'WAV'}, {value:'mp3', label:'MP3'}, {value:'ogg', label:'Ogg/Opus'}, {value:'flac', label:'FLAC'}];
+	async function exportSessionAudio(format: string) {
+		const item = selected;
+		const option = audioExportFormats.find(entry => entry.value === format);
+		if (!item || !option || exportingAudio) return;
+		exportingAudio = true;
+		try {
+			const path = await save({ defaultPath: `${exportName().replace(/\.txt$/i, '')}.${format}`, filters: [{name: option.label, extensions: [format]}] });
+			if (!path) return;
+			await invoke('export_session_audio', {id: item.id, format, path});
+			notify(locale === 'ru' ? 'Аудио экспортировано' : 'Audio exported');
+		} catch (cause) {
+			error = `${locale === 'ru' ? 'Не удалось экспортировать аудио' : 'Could not export audio'}: ${String(cause)}`;
+		} finally { exportingAudio = false; }
+	}
 	async function downloadCompactAudio() {
 		try {
 			const source = await fetch(mixedSrc).then((response) => response.blob());
@@ -1050,9 +1091,7 @@
 	let editingNamePlace = $state<'list' | 'header' | ''>('');
 	let model = $state({ installed: false, downloading: false, downloaded_bytes: 0, total_bytes: 1, error: null as string | null });
 	let recordPanelOpen = $state(false);
-	let recordPanel = $state<HTMLElement>();
-	let recordPanelButton = $state<HTMLButtonElement>();
-	let recordPanelCloseButton = $state<HTMLButtonElement>();
+	let recordingOptionsTrigger: HTMLElement | null = null;
 	let sidebarWidth = $state(310);
 	let resizingSidebar = $state(false);
 	let busy = $state(false);
@@ -1064,6 +1103,9 @@
 	let mixedSrc = $state('');
 	let mixing = $state(false);
 	let confirmDelete = $state(false);
+	let librarySelection = $state<string[]>([]);
+	let deleteIds = $state<string[]>([]);
+	let deleting = $state(false);
 	let confirmClear = $state(false);
 	let notification = $state('');
 	let notificationTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1161,20 +1203,25 @@
 		compareName = item?.source_filename ?? '';
 	}
 	function openHomeSource(source: HomeSource) {
-		homeSource = source;
 		if (source === 'file') { void pickFiles(); return; }
-		liveSource = source;
-		sourceChosen = true;
-		openRecordPanel();
+		if (recording || finalizing) return;
+		chooseSource(source);
+		if (sourceUsesApplication(source)) openRecordPanel();
 	}
 	async function startHomeCapture() {
-		if (homeSource === 'file') { void pickFiles(); return; }
-		liveSource = homeSource;
+		if (recording || finalizing || busy) return;
 		sourceChosen = true;
-		openRecordPanel();
 		if (!browserMode && !model.installed) return;
-		if (isApplicationSource(liveSource)) { await refreshCaptureApps(); if (!captureApp) return; }
+		if (isApplicationSource(liveSource)) { await refreshCaptureApps(); if (!captureApp) { openRecordPanel(); return; } }
+		closeRecordPanel(false);
 		await startRecording();
+	}
+	async function openCurrentRecording() {
+		if (!activeRecordingId) {
+			await refresh();
+			activeRecordingId = items.find(item => item.kind === 'live' && item.status === 'transcribing' && !item.source_path)?.id ?? '';
+		}
+		if (activeRecordingId) await selectItem(activeRecordingId);
 	}
 	function friendlyError(item: Item) {
 		if (!item.error) return '';
@@ -1391,18 +1438,53 @@
 
 	async function requestDelete() {
 		if (!selected || busy) return;
-		if (['queued', 'preparing', 'transcribing'].includes(selected.status)) {
+		requestDeleteIds([selected.id]);
+	}
+	function requestDeleteIds(ids: string[]) {
+		if (deleting) return;
+		const requested = items.filter(item => ids.includes(item.id));
+		if (!requested.length) return;
+		if (requested.some(item => ['queued', 'preparing', 'transcribing'].includes(item.status))) {
 			error = locale === 'ru' ? 'Активную запись удалить нельзя.' : 'An active recording cannot be deleted.';
 			return;
 		}
+		deleteIds = requested.map(item => item.id);
 		confirmDelete = true;
+	}
+	async function deleteConfirmed() {
+		if (deleting) return;
+		deleting = true;
+		const scroll = [...document.querySelectorAll<HTMLElement>('main, .sessions-pane .list')].map(element => ({ element, top: element.scrollTop }));
+		const deleted: string[] = [];
+		try {
+			for (const id of deleteIds) {
+				if (browserMode) {
+					if (recording && webSession?.sessionId === id) throw new Error('Cannot delete active recording');
+					await deleteBrowserRecording(id);
+				} else await invoke('delete_history', { id });
+				deleted.push(id);
+			}
+		} catch (cause) { error = String(cause); }
+		finally {
+			librarySelection = librarySelection.filter(id => !deleted.includes(id));
+			if (deleted.includes(selectedId)) {
+				selectedId = ''; segments = []; audioFiles = []; browserTracks = []; mixedSrc = ''; summaryText = ''; summaryFor = '';
+				if (browserAudioUrl) { URL.revokeObjectURL(browserAudioUrl); browserAudioUrl = ''; }
+				if (audio) { audio.pause(); audio.removeAttribute('src'); audio.load(); }
+			}
+			await refresh();
+			confirmDelete = false; deleteIds = []; deleting = false;
+			await tick();
+			for (const { element, top } of scroll) if (element.isConnected) element.scrollTop = top;
+		}
 	}
 
 	function onKeydown(event: KeyboardEvent) {
+		if (event.defaultPrevented) return;
 		const el = document.activeElement as HTMLElement | null;
 		const typing = !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
 		if (event.key === 'Escape') {
-			if (recordPanelOpen && event.target instanceof Node && (recordPanel?.contains(event.target) || event.target === recordPanelButton)) {
+			if (recordPanelOpen) {
 				closeRecordPanel(); event.preventDefault(); return;
 			}
 			if (diarizationDialog) { diarizationDialog = false; event.preventDefault(); return; }
@@ -1418,7 +1500,7 @@
 			else if (editingId) editingId = null;
 			return;
 		}
-		if (typing || confirmDelete || event.key !== 'Delete' || (event.target instanceof Node && recordPanel?.contains(event.target))) return;
+		if (typing || confirmDelete || recordPanelOpen || event.key !== 'Delete') return;
 		event.preventDefault();
 		requestDelete();
 	}
@@ -1624,21 +1706,67 @@
 		} catch { audioFailed(); }
 	}
 
+	function recorderFailureGuidance(failure: RecorderFailure): string {
+		if (locale === 'ru') {
+			if (failure.kind === 'start') return 'Запись не началась.';
+			if (failure.kind === 'archive') return 'Не удалось сохранить запись полностью. Проверьте доступный звук в истории.';
+			if (failure.kind === 'stop') return 'Не удалось штатно завершить запись. Проверьте её состояние.';
+			return 'Захват прерван. Проверьте доступный звук в истории.';
+		}
+		if (failure.kind === 'start') return 'Recording did not start.';
+		if (failure.kind === 'archive') return 'Could not save the full recording. Check history for available audio.';
+		if (failure.kind === 'stop') return 'Could not finish the recording normally. Check its status.';
+		return 'Capture was interrupted. Check history for available audio.';
+	}
+	function showRecorderFailure(failure: RecorderFailure) {
+		if (!isVisibleRecorderFailure(failure, dismissedFailureAt)) return;
+		recorderFailure = failure;
+	}
+	function adoptRecorderFailure(kind: RecorderFailureKind, cause: unknown) {
+		showRecorderFailure((browserMode ? webSession?.failure() : undefined) ?? createRecorderFailure(kind, cause));
+	}
+	function dismissRecorderFailure() {
+		dismissedFailureAt = Math.max(dismissedFailureAt, recorderFailure?.at ?? 0);
+		recorderFailure = null;
+	}
+	async function copyRecorderFailureDetails() {
+		if (!recorderFailure) return;
+		const text = formatRecorderFailure(recorderFailure);
+		try {
+			await navigator.clipboard.writeText(text);
+			notify(locale === 'ru' ? 'Технические детали скопированы' : 'Technical details copied');
+			return;
+		} catch { /* Fall back to the desktop clipboard below. */ }
+		if (!browserMode) {
+			try {
+				await invoke('copy_to_clipboard', { text });
+				notify(locale === 'ru' ? 'Технические детали скопированы' : 'Technical details copied');
+				return;
+			} catch { /* Report the copy failure below. */ }
+		}
+		error = locale === 'ru' ? 'Не удалось скопировать технические детали.' : 'Could not copy technical details.';
+	}
+
+		function chooseRecordingFormat(value: string) {
+		if (value !== 'flac' && value !== 'wav' && value !== 'mp3' && value !== 'ogg') return;
+		archiveFormat = value;
+		saveRecordingFormat(localStorage, value);
+	}
+
 	async function toggleRecording() {
 		if (busy || finalizing) return;
 		busy = true;
 		error = '';
-		saveRecordingFormat(localStorage, archiveFormat);
 		try {
 			if (browserMode) {
 				if (recording && webSession) {
+					pausedElapsed = Math.max(0, paused ? pausedElapsed : uiNow - liveStarted);
 					finalizing = true;
 					await webSession.stop();
 					await putBrowserRecording({ id: webSession.sessionId, name: recordingName(), created_ms: liveStarted, duration_seconds: (Date.now() - liveStarted) / 1000 });
 					recording = false;
 					await refreshBrowser();
 					closeRecordPanel();
-					await selectItem(webSession.sessionId);
 				} else {
 					if (remoteUrl.trim()) {
 						const url = new URL(remoteUrl);
@@ -1649,15 +1777,16 @@
 					await putBrowserRecording({ id: webSession.sessionId, name: recordingName(), created_ms: liveStarted, duration_seconds: 0 });
 					if (isApplicationSource(liveSource)) throw new Error('Application capture requires Windows Desktop');
 					await webSession.start(liveSource);
+					activeRecordingId = webSession.sessionId;
 					recording = true;
 					await refreshBrowser();
-					await selectItem(webSession.sessionId);
 					captureHealth = webSession.capture.status.systemAudioUnavailable ? (locale === 'ru' ? 'Системное аудио недоступно: запись микрофона' : 'System audio is unavailable: recording microphone only') : '';
 				}
 				return;
 			}
 			if (!model.installed) { await invoke('download_model'); return; }
 			if (recording) {
+				pausedElapsed = Math.max(0, paused ? pausedElapsed : uiNow - liveStarted);
 				finalizing = true;
 				recording = false;
 				paused = false;
@@ -1665,8 +1794,8 @@
 				try {
 					await invoke('stop_live');
 					recording = false;
-				} catch {
-					error = locale === 'ru' ? 'Не удалось остановить запись.' : 'Could not stop recording.';
+				} catch (cause) {
+					adoptRecorderFailure('stop', cause);
 					const status = await invoke<{ recording: boolean } | null>('live_status').catch(() => null);
 					recording = status?.recording ?? false;
 				} finally {
@@ -1683,11 +1812,12 @@
 			modelReady = false;
 			const status = await invoke<{ started_ms: number }>('start_live', { source: liveSource, application, microphone: showMicrophone ? microphone : null, archiveFormat, micGain, liveName: recordingName() });
 			liveStarted = status.started_ms;
+			activeRecordingId = '';
 			recording = true;
 			try {
 				await refresh();
 				const liveItem = items.find((item) => item.status === 'transcribing' && !item.source_path);
-				if (liveItem) await selectItem(liveItem.id);
+				if (liveItem) activeRecordingId = liveItem.id;
 			} catch {
 				// запись уже идёт; список подтянется следующим фоновым опросом
 			}
@@ -1695,18 +1825,19 @@
 			recording = false;
 			modelReady = true;
 			paused = false;
-			error = `${locale === 'ru' ? 'Не удалось начать запись' : 'Could not start recording'}: ${String(cause)}`;
+			adoptRecorderFailure('start', cause);
 		} finally { busy = false; if (browserMode) finalizing = false; }
 	}
 
 	function openRecordPanel() {
+		if (recording || finalizing || busy) return;
+		recordingOptionsTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 		recordPanelOpen = true;
 		if (appSource && !recording) void refreshCaptureApps();
-		void tick().then(() => recordPanelCloseButton?.focus());
 	}
-	function closeRecordPanel() {
+	function closeRecordPanel(restoreFocus = true) {
 		recordPanelOpen = false;
-		recordPanelButton?.focus();
+		if (restoreFocus) recordingOptionsTrigger?.focus({ preventScroll: true });
 	}
 	function beginSidebarResize(event: PointerEvent) {
 		resizingSidebar = true;
@@ -1768,6 +1899,7 @@
 	}
 
 	onMount(() => {
+		uiScale = loadUiScale();
 		try { const saved = localStorage.getItem('voxsten-locale'); if (saved === 'en' || saved === 'ru') locale = saved; } catch { /* Keep default language. */ }
 		preferencesReady = true;
 		try { summaryPrompt = localStorage.getItem('gigaam-summary-prompt') ?? summaryPrompt; } catch { /* Keep default. */ }
@@ -1801,12 +1933,16 @@
 				if (webSession?.status().recording === 'failed') {
 					recording = false;
 					paused = false;
-					error = locale === 'ru' ? 'Ошибка локального архива. Запись остановлена; сохранённый звук доступен в истории.' : 'Local archive error. Capture stopped; saved audio remains in history.';
+					// Keep the original structured failure instead of replacing it
+					// with a generic message on every poll tick.
+					const failure = webSession.failure();
+					if (failure) showRecorderFailure(failure);
 				}
 			}, 250);
 			return () => { window.clearInterval(timer); replayController?.abort(); if (replayEngine) void replayEngine.cancel(''); if (browserAudioUrl) URL.revokeObjectURL(browserAudioUrl); };
 		}
 		let refreshing = false;
+		let modelStatusInFlight = false;
 		const unlistenUpload = listen<NonNullable<typeof driveUploadProgress>>('drive-upload-progress', (event) => driveUploadProgress = event.payload);
 		void invoke<string | null>('installed_summary_model').then((path) => { managedGgufPath = path; if (path && !ggufPath) ggufPath = path; }).catch(() => {});
 		void invoke<boolean>('google_drive_connected').then((connected) => googleConnected = connected).catch(() => {});
@@ -1817,6 +1953,14 @@
 		};
 		void refresh();
 		void refreshWorkstationState();
+		// Capture-strip telemetry: one cached sampler poll, never gpu_status/probes.
+		// Hidden windows pause; remote ASR disables it; stop() drops late writes.
+		const telemetryPoller = createRuntimeTelemetryPoller({
+			fetch: () => invoke<RuntimeTelemetry | null>('runtime_telemetry'),
+			onSample: (sample) => { runtimeTelemetry = sample; },
+			isEnabled: () => !browserMode && !externalStt.enabled
+		});
+		telemetryPoller.start();
 		const unlistenShortcut = listen('workstation-record-shortcut', onRecordShortcut).catch(() => undefined);
 		const unlistenTrayCapture = listen('tray-open-capture', () => openRecordPanel()).catch(() => undefined);
 		const unlistenProcessExit = listen<{ id: string; message: string }>('live-process-exited', (event) => {
@@ -1853,13 +1997,26 @@
 		const interval = window.setInterval(poll, 1500);
 		const liveInterval = window.setInterval(async () => {
 			uiNow = Date.now();
+			// Model status is independent of the live recorder. Awaiting it in the
+			// capture-poll critical path let a failed or hung model_status starve
+			// live_finalizing/live_status; a stale `finalizing` then kept the Record
+			// button disabled and blocked the next capture. Poll it out of band,
+			// one request at a time so a hung call cannot pile up.
+			if (!modelStatusInFlight) {
+				modelStatusInFlight = true;
+				void invoke<typeof model>('model_status').then((next) => {
+					model = next;
+					if (asrDownloadPending && !next.downloading) {
+
+						asrDownloadPending = false;
+						asrDownloadVariant = '';
+						asrCatalogError = next.error ?? '';
+						if (summarySettingsOpen) void refreshAsrCatalog();
+
+					}
+				}).catch(() => {}).finally(() => { modelStatusInFlight = false; });
+			}
 			try {
-				model = await invoke<typeof model>('model_status');
-				if (asrDownloadPending && !model.downloading) {
-					asrDownloadPending = false;
-					asrCatalogError = model.error ?? '';
-					if (summarySettingsOpen) void refreshAsrCatalog();
-				}
 				finalizing = await invoke<boolean>('live_finalizing');
 				if (!recording) return;
 				const status = await invoke<{ microphone_level: number; system_level: number; model_ready: boolean; paused: boolean; error?: string; microphone_capture_state?: string; system_capture_state?: string } | null>('live_status');
@@ -1870,9 +2027,9 @@
 					systemLevel = status.system_level;
 					if (status.model_ready) modelReady = true;
 					paused = status.paused;
-					if (status.error) {
-						error = `${locale === 'ru' ? 'Ошибка записи' : 'Recording failed'}: ${status.error}`;
+					if (status.error && recording) {
 						recording = false;
+						adoptRecorderFailure('capture', new Error(status.error));
 						void invoke('stop_live').then(() => refresh()).catch(() => {});
 					}
 				}
@@ -1889,11 +2046,53 @@
 				void enqueue(event.payload.paths.filter(supportedMediaName), node?.kind === 'folder' ? node.id : node?.parent_id ?? null);
 			}
 		});
-		return () => { window.clearInterval(interval); window.clearInterval(liveInterval); void unlisten.then((stop) => stop()); void unlistenUpload.then((stop) => stop()); void unlistenShortcut.then((stop) => stop?.()); void unlistenTrayCapture.then((stop) => stop?.()); void unlistenProcessExit.then((stop) => stop?.()); void unlistenFinished.then((stop) => stop?.()); };
+		return () => { telemetryPoller.stop(); window.clearInterval(interval); window.clearInterval(liveInterval); void unlisten.then((stop) => stop()); void unlistenUpload.then((stop) => stop()); void unlistenShortcut.then((stop) => stop?.()); void unlistenTrayCapture.then((stop) => stop?.()); void unlistenProcessExit.then((stop) => stop?.()); void unlistenFinished.then((stop) => stop?.()); };
 	});
-	function switchInspector(tab: 'text' | 'summary' | 'proofread') {
+	function switchInspector(tab: 'text' | 'summary' | 'proofread' | 'notes') {
 		inspectorTab = tab;
 		summaryMode = tab === 'summary';
+		if (tab === 'notes' && selected) void loadNotes(selected.id);
+	}
+
+	// Per-recording notes: Markdown with pasted images, saved independently of
+	// the transcript and the summary so neither can overwrite the other.
+	let notesText = $state('');
+	let notesDraft = $state('');
+	let notesFor = $state('');
+	let notesEditing = $state(false);
+	let notesSaving = $state(false);
+	let notesError = $state('');
+	let notesTimer: ReturnType<typeof setTimeout> | undefined;
+	async function loadNotes(id: string) {
+		if (browserMode || notesFor === id) return;
+		notesError = '';
+		try {
+			const text = await invoke<string>('load_comments', { id });
+			if (selected?.id !== id) return;
+			notesText = text;
+			notesFor = id;
+		} catch (cause) { notesError = String(cause); }
+	}
+	function scheduleNotesSave(value: string) {
+		notesText = value;
+		if (!selected) return;
+		const id = selected.id;
+		clearTimeout(notesTimer);
+		notesTimer = setTimeout(() => void persistNotes(id, value), 900);
+	}
+	async function persistNotes(id: string, value: string) {
+		notesSaving = true;
+		notesError = '';
+		try { await invoke('save_comments', { id, text: value }); }
+		catch (cause) { notesError = String(cause); }
+		finally { notesSaving = false; }
+	}
+	async function commitNotes() {
+		if (!selected) return;
+		clearTimeout(notesTimer);
+		await persistNotes(selected.id, notesDraft);
+		notesText = notesDraft;
+		notesEditing = false;
 	}
 
 	function wordCount(list: Segment[]): number {
@@ -1933,45 +2132,18 @@
 		<div class="workspace-location"><span>{locale === 'ru' ? 'Рабочее пространство' : 'Workspace'}</span><Icon name="chevron-right" size={12}/><strong>{summarySettingsOpen ? (settingsTab === 'recognition' ? (locale === 'ru' ? 'Модели' : 'Models') : settingsTab === 'runtime' ? (locale === 'ru' ? 'Среда выполнения' : 'Runtime') : (locale === 'ru' ? 'Настройки' : 'Settings')) : primaryView === 'home' ? (locale === 'ru' ? 'Новая расшифровка' : 'New transcript') : primaryView === 'compare' ? (locale === 'ru' ? 'Сравнение' : 'Compare') : (locale === 'ru' ? 'История' : 'Library')}</strong></div>
 
 		<div class="topbar-center">
-			{#if !browserMode && profiles.length}
-				<label class="profile-pill" title={locale === 'ru' ? 'Готовый профиль рабочей станции' : 'Workstation profile'}>
-					<span>{locale === 'ru' ? 'Режим' : 'Profile'}</span>
-					<select value={wsSettings.active_profile} disabled={recording} onchange={(e) => void applyProfileSelection(e.currentTarget.value)}>
-						{#each profiles as prof (prof.id)}
-							<option value={prof.id}>{profileLabel(prof.id, locale, prof.name)}</option>
-						{/each}
-					</select>
-				</label>
-			{/if}
-			{#if !browserMode && gpuStatus}
-				<button type="button" class="gpu-pill" class:gpu-warn={Boolean(gpuStatus.fallback_reason || gpuStatus.warning)} onclick={() => openSettings('runtime')} title={gpuStatus.fallback_reason || gpuStatus.warning || gpuStatus.gpus[0]?.name || 'ASR Device'}>
-					<span class="gpu-dot" class:gpu-ok={gpuStatus.active_provider?.includes('CUDA') || gpuStatus.active_provider?.includes('Dml') || gpuStatus.cuda_available_now || gpuStatus.directml_available_now}></span>
-					<span>{providerBadgeLabel(gpuStatus)}</span>
-					{#if gpuStatus.gpus[0]?.free_vram_mb != null}
-						<small>{gpuStatus.gpus[0].free_vram_mb} MB</small>
-					{/if}
-				</button>
-			{/if}
-			{#if shortcutEnabled && shortcutActive}
-				<span class="hotkey-pill" title={locale === 'ru' ? 'Глобальный хоткей записи' : 'Global recording shortcut'}>⌨ {shortcutActive}</span>
-			{/if}
-			{#if recording}
-				<div class="live-chip">
-					<span class="rec-pulse"></span>
-					<span>{new Date(Math.max(0, paused ? pausedElapsed : uiNow - liveStarted)).toISOString().slice(11, 19)}</span>
-					<button type="button" class="mini-btn" aria-label={paused ? (locale === 'ru' ? 'Продолжить запись' : 'Resume recording') : (locale === 'ru' ? 'Приостановить запись' : 'Pause recording')} onclick={() => void togglePause()}><Icon name={paused ? 'play' : 'pause'} size={15}/></button>
-					<button type="button" class="mini-btn stop" aria-label={locale === 'ru' ? 'Остановить запись' : 'Stop recording'} onclick={() => void stopRecording()}><Icon name="stop" size={14}/></button>
-				</div>
-			{/if}
+			<CaptureBar {locale} {recording} {paused} {finalizing} {busy}
+				modelLabel={browserMode ? (locale === 'ru' ? 'Распознавание на сервере' : 'Server recognition') : externalStt.enabled ? externalStt.model : selectedCaptureModelLabel}
+				runtimeStatus={{ telemetry: runtimeTelemetry, cpuOnly: deviceConfig.mode === 'cpu_only', remote: browserMode || externalStt.enabled }}
+				elapsedMs={recording ? Math.max(0, paused ? pausedElapsed : uiNow - liveStarted) : finalizing ? pausedElapsed : 0}
+				micLevel={Math.min(1, micLevel * 4)} systemLevel={Math.min(1, systemLevel * 4)} micRms={micLevel} systemRms={systemLevel} {showMicrophone} showSystem={sourceHasSystem(liveSource) || sourceUsesApplication(liveSource)}
+				sourceLabel={captureSourceLabel(liveSource, locale) + (appSource && captureApp ? ` · ${captureApp.name}` : '')}
+				systemLabel={appSource ? (locale === 'ru' ? 'Приложение' : 'Application') : (locale === 'ru' ? 'Система' : 'System')}
+				ready={browserMode || model.installed} hasSession={Boolean(activeRecordingId)} optionsOpen={recordPanelOpen}
+				onrecord={() => void startHomeCapture()} onpause={() => void togglePause()} onstop={() => void stopRecording()} onopen={() => void openCurrentRecording()} onoptions={recordPanelOpen ? () => closeRecordPanel() : openRecordPanel}/>
 		</div>
 
 		<div class="header-actions">
-			{#if !driveBrowserOpen}
-				<button class="record-toggle" bind:this={recordPanelButton} aria-label={recording ? (locale === 'ru' ? 'Пульт записи' : 'Capture controls') : undefined} aria-controls={recordPanelOpen ? 'workstation-capture' : undefined} aria-expanded={recordPanelOpen} onclick={recordPanelOpen ? closeRecordPanel : openRecordPanel}>
-					<span class="record-dot" class:active={recording} aria-hidden="true"></span>
-					{recording ? (locale === 'ru' ? (paused ? 'Пауза' : 'Идёт запись') : (paused ? 'Paused' : 'Recording')) : (locale === 'ru' ? 'Записать' : 'Record')}
-				</button>
-			{/if}
 			{#if !browserMode}
 				<button class="ghost drive-icon" title="Google Drive" aria-label="Google Drive" aria-pressed={driveBrowserOpen} onclick={() => void openDriveBackups()}>
 					<svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18"><path fill="#34a853" d="M8.1 3h5.1l-8 14H.1z"/><path fill="#4285f4" d="M13.2 3 21 16.5l-2.5 4.4L10.7 7.4z"/><path fill="#fbbc04" d="M5.2 16.5H21l-2.5 4.4H2.7z"/></svg>
@@ -1981,113 +2153,21 @@
 		</div>
 	</header>
 
-	{#if recordPanelOpen && !driveBrowserOpen}
-		<section id="workstation-capture" class="capture-drawer" aria-label={locale === 'ru' ? 'Пульт записи' : 'Capture controls'} bind:this={recordPanel}>
-			<div class="capture-heading">
-				<div>
-					<h2 id="workstation-capture-title">{locale === 'ru' ? 'Пульт захвата' : 'Capture console'}</h2>
-					<p>{browserMode ? (locale === 'ru' ? 'Запись в браузере' : 'Browser recording') : (locale === 'ru' ? 'Открытие пульта не сбрасывает текущий документ' : 'Opening console preserves active document')}</p>
-				</div>
-				<div class="capture-head-badges">
-					{#if !browserMode && gpuStatus}
-						<span class="chip-badge">{providerBadgeLabel(gpuStatus)}</span>
-					{/if}
-					<button class="ghost close-capture" bind:this={recordPanelCloseButton} aria-label={locale === 'ru' ? 'Закрыть пульт' : 'Close capture controls'} onclick={closeRecordPanel}><Icon name="close" size={17}/></button>
-				</div>
-			</div>
-
-			{#if browserMode}
-				<div class="capture-row-2">
-					<label>{locale === 'ru' ? 'Адрес сервера распознавания' : 'Recognition server URL'}<input bind:value={remoteUrl} placeholder="wss://your-server.example" disabled={recording} /></label>
-					<label>{locale === 'ru' ? 'Токен сервера распознавания' : 'Recognition server token'}<input type="password" bind:value={remoteToken} autocomplete="off" disabled={recording} /></label>
-				</div>
-			{/if}
-
-			<div class="capture-grid">
-				<div class="capture-col">
-					<label>{locale === 'ru' ? 'Тип источника' : 'Audio source'}
-						<Dropdown variant="select" label={locale === 'ru' ? 'Тип источника' : 'Audio source'} value={liveSource} disabled={recording} items={[{value:'system_and_microphone',label:locale === 'ru' ? 'Система + микрофон' : 'System + microphone'},{value:'system',label:locale === 'ru' ? 'Система' : 'System'},{value:'microphone',label:locale === 'ru' ? 'Микрофон' : 'Microphone'}, ...(appCaptureSupported ? [{value:'application',label:locale === 'ru' ? 'Приложение' : 'Application'},{value:'application_and_microphone',label:locale === 'ru' ? 'Приложение + микрофон' : 'Application + microphone'}] : [])]} onchange={chooseSource} />
-					</label>
-
-					{#if appSource}
-						<div class="picker-card">
-							<div class="picker-bar">
-								<input type="search" bind:value={appSearch} placeholder={locale === 'ru' ? 'Поиск приложения (AyuGram, Zoom, Brave)…' : 'Search app…'} disabled={recording} />
-								<button class="ghost" disabled={recording || busy || appsLoading} onclick={() => void refreshCaptureApps()}>{locale === 'ru' ? 'Обновить список' : 'Refresh applications'}</button>
-							</div>
-							<label class="picker-toggle"><input type="checkbox" bind:checked={showAllApps} /> {locale === 'ru' ? 'Показать все фоновые процессы' : 'Show all background processes'}</label>
-							<label>{locale === 'ru' ? 'Приложение' : 'Application'}
-								<select aria-label={locale === 'ru' ? 'Приложение' : 'Application'} value={captureAppPid} onchange={chooseCaptureApp} disabled={recording || busy || appsLoading}>
-									<option value="">{appsLoading ? (locale === 'ru' ? 'Загрузка…' : 'Loading…') : (locale === 'ru' ? 'Выбрать приложение…' : 'Select application…')}</option>
-									{#each filteredCaptureApps as app (app.pid)}
-										<option value={String(app.pid)}>{app.audio_active ? '🔊 ' : ''}{app.name}{app.window_title ? ` — ${app.window_title}` : ''} · PID {app.pid}</option>
-									{/each}
-								</select>
-							</label>
-							{#if captureApp?.warning}<p class="warn-inline">{captureApp.warning}</p>{/if}
-							{#if appsError}<span class="hint" role="alert">{appsError}</span>{/if}
-							<span class="hint capture-no-fallback">{locale === 'ru' ? 'Системный звук не подменяет приложение: захват начнётся только после выбора процесса.' : 'System sound never substitutes for the app: capture begins only after you choose a process.'}</span>
-						<details class="technical-details">
-							<summary>{locale === 'ru' ? 'Технические детали захвата' : 'Capture details'}</summary>
-							<div class="technical-body">
-								{#if captureApp}<span class="hint capture-exe" title={captureApp.exe}>{captureApp.exe}</span>{/if}
-								<span class="hint">{locale === 'ru' ? 'Записывается дерево выбранного процесса. У браузера могут попасть и другие вкладки.' : 'Records the selected process tree. Other browser tabs may be included.'}</span>
-							</div>
-						</details>
-						</div>
-					{/if}
-				</div>
-
-				<div class="capture-col">
-					{#if showMicrophone}
-						<label>{locale === 'ru' ? 'Микрофон' : 'Microphone'}
-							<Dropdown variant="select" label={locale === 'ru' ? 'Микрофон' : 'Microphone'} value={microphone} disabled={recording} items={microphones.length ? microphones.map((device) => ({value:device,label:device})) : [{value:'',label:locale === 'ru' ? 'Микрофон по умолчанию' : 'Default microphone'}]} onchange={(value) => microphone = value} />
-						</label>
-					{/if}
-					<div class="capture-advanced-box">
-						<span class="box-subhead">{locale === 'ru' ? 'Дополнительные параметры записи' : 'Additional capture options'}</span>
-						{#if showMicrophone}
-							<label>{locale === 'ru' ? 'Усиление микрофона' : 'Microphone gain'}
-								<span class="gain-row"><input type="range" aria-label={locale === 'ru' ? 'Усиление микрофона' : 'Microphone gain'} min="0.5" max="10" step="0.5" bind:value={micGain} oninput={() => { if (!browserMode) void invoke('set_mic_gain', { micGain }).catch(() => {}); }} /><b>{micGain.toFixed(1)}×</b></span>
-							</label>
-						{/if}
-						<label>{locale === 'ru' ? 'Формат записи' : 'Recording format'}
-							<Dropdown variant="select" label={locale === 'ru' ? 'Формат записи' : 'Recording format'} value={archiveFormat} disabled={recording} items={[{value:'flac',label:'FLAC'},{value:'wav',label:'WAV'},{value:'mp3',label:'MP3'},{value:'ogg',label:'Ogg/Opus · 48 kbit/s'}]} onchange={(value) => archiveFormat = value as typeof archiveFormat} />
-						</label>
-						<span class="hint">{locale === 'ru' ? 'Рекомендация «из коробки»: Ogg/Opus экономит место без потери речи.' : 'Recommended: Ogg/Opus for compact archives.'}</span>
-					</div>
-				</div>
-
-				<div class="capture-col capture-transport-col">
-					<div class="meters">
-						{#if showMicrophone}
-							<div class="meter-row">
-								<span>{locale === 'ru' ? 'Микрофон' : 'Microphone'}</span>
-								<div class="meter-bar"><i style={`--level:${Math.min(1, micLevel * 4)}`}></i></div>
-								<small>{rmsDb(micLevel)}</small>
-							</div>
-						{/if}
-						{#if liveSource !== 'microphone'}
-							<div class="meter-row">
-								<span>{appSource ? (locale === 'ru' ? 'Приложение' : 'Application') : (locale === 'ru' ? 'Система' : 'System')}</span>
-								<div class="meter-bar"><i class="sys" style={`--level:${Math.min(1, systemLevel * 4)}`}></i></div>
-								<small>{rmsDb(systemLevel)}</small>
-							</div>
-						{/if}
-					</div>
-					<div class="timer-readout">
-						<strong>{recording ? new Date(Math.max(0, paused ? pausedElapsed : uiNow - liveStarted)).toISOString().slice(11, 19) : '00:00:00'}</strong>
-						<span>{recording ? (paused ? (locale === 'ru' ? 'На паузе' : 'Paused') : (!modelReady ? (locale === 'ru' ? 'Подготовка ASR…' : 'Preparing recognition…') : (locale === 'ru' ? 'Идёт захват' : 'Recording'))) : (finalizing ? (locale === 'ru' ? 'Финализация архива…' : 'Finalizing archive…') : (locale === 'ru' ? 'Готово к захвату' : 'Ready to record'))}</span>
-					</div>
-					<div class="transport">
-						<button class="record-action" disabled={recording || busy || finalizing || (appSource && (!captureApp || appsLoading))} onclick={() => void startRecording()}><span class="transport-large">●</span>{locale === 'ru' ? 'Запись' : 'Record'}</button>
-						<button class="ghost pause-action" class:pressed={paused} aria-pressed={paused} disabled={!recording || busy} onclick={() => void togglePause()}><span class="pause-bars transport-pause" class:pause-blink={paused} aria-hidden="true"><i></i><i></i></span>{t.pause}</button>
-						<button class="ghost" disabled={!recording || busy} onclick={() => void stopRecording()}><span class="transport-large">■</span>{locale === 'ru' ? 'Стоп' : 'Stop'}</button>
-					</div>
-				</div>
-			</div>
-		</section>
-	{/if}
+	<RecordingOptionsPopover {locale} open={recordPanelOpen} locked={recording || finalizing || busy}
+		source={liveSource} onSource={chooseSource} {microphone} {microphones} onMicrophone={(value) => microphone = value}
+		{micGain} onMicGain={(value) => { micGain = value; if (!browserMode) void invoke('set_mic_gain', { micGain }).catch(() => {}); }}
+		{archiveFormat} onArchiveFormat={chooseRecordingFormat} appSupported={appCaptureSupported}
+		apps={filteredCaptureApps.map(app => ({ value: String(app.pid), label: `${app.audio_active ? '🔊 ' : ''}${app.name}${app.window_title ? ` — ${app.window_title}` : ''} · PID ${app.pid}` }))}
+		application={captureAppPid} onApplication={chooseCaptureApp}
+		{appsLoading} onRefreshApps={() => void refreshCaptureApps()} applicationSearch={appSearch} onSearch={(value) => appSearch = value}
+		{showAllApps} onShowAllApps={(value) => showAllApps = value} onclose={() => closeRecordPanel()}>
+		{#if browserMode}
+			<label class="recording-connection">{locale === 'ru' ? 'Адрес сервера распознавания' : 'Recognition server URL'}<input bind:value={remoteUrl} placeholder="wss://your-server.example" disabled={recording} /></label>
+			<label class="recording-connection">{locale === 'ru' ? 'Токен сервера распознавания' : 'Recognition server token'}<input type="password" bind:value={remoteToken} autocomplete="off" disabled={recording} /></label>
+		{/if}
+		{#if appSource && captureApp?.warning}<p class="hint">{captureApp.warning}</p>{/if}
+		{#if appSource && appsError}<ErrorNotice error={appsError} {locale}/>{/if}
+	</RecordingOptionsPopover>
 
 	{#if !driveBrowserOpen}
 		<aside class="sessions-pane">
@@ -2136,7 +2216,8 @@
 		{/if}
 
 		<main ondragover={(event) => { if (browserMode) event.preventDefault(); }} ondrop={(event) => void dropBrowserFiles(event)}>
-			{#if recording}<div class="live-strip"><strong>REC</strong><span>{new Date(Math.max(0, paused ? pausedElapsed : uiNow - liveStarted)).toISOString().slice(11,19)}</span>{#if paused}<span class="pause-blink">{locale === 'ru' ? 'Пауза' : 'Paused'}</span>{/if}{#if !modelReady}<span>{locale === 'ru' ? 'Загрузка модели…' : 'Loading model…'}</span>{:else}<span>MIC <i style={`--level:${Math.min(1,micLevel*4)}`}></i></span><span>SYS <i style={`--level:${Math.min(1,systemLevel*4)}`}></i></span>{/if}</div>{/if}
+
+
 			{#if gpuStatus?.fallback_reason && !browserMode}
 				<div class="alert-strip warn" role="status">
 					<span>{gpuStatus.fallback_reason}</span>
@@ -2146,18 +2227,35 @@
 			{#if captureExitNotice}
 				<div class="alert-strip warn" role="status"><span>{captureExitNotice}</span><button type="button" class="ghost" aria-label={locale === 'ru' ? 'Закрыть уведомление' : 'Dismiss notice'} onclick={() => captureExitNotice = ''}><Icon name="close" size={16}/></button></div>
 			{/if}
+			{#if recorderFailure}
+				<section class="recorder-failure" role="alert" aria-live="assertive" aria-labelledby="recorder-failure-title">
+					<div class="recorder-failure-copy">
+						<strong id="recorder-failure-title">{locale === 'ru' ? 'Ошибка записи' : 'Recording error'}</strong>
+						<span>{recorderFailureGuidance(recorderFailure)}</span>
+
+					</div>
+					<div class="recorder-failure-actions">
+						<button type="button" class="ghost" onclick={() => void copyRecorderFailureDetails()}>{locale === 'ru' ? 'Скопировать детали' : 'Copy details'}</button>
+						<button type="button" class="ghost" onclick={dismissRecorderFailure}>{locale === 'ru' ? 'Закрыть' : 'Dismiss'}</button>
+					</div>
+					<details class="technical-details">
+						<summary>{locale === 'ru' ? 'Технические детали' : 'Technical details'}</summary>
+						<pre class="recorder-failure-detail">{recorderFailure.detail}</pre>
+					</details>
+				</section>
+			{/if}
 			{#if autoCopyNotice}
 				<div class="alert-strip ok" role="status"><span>{autoCopyNotice}</span><button type="button" class="ghost" aria-label={locale === 'ru' ? 'Закрыть уведомление' : 'Dismiss notice'} onclick={() => autoCopyNotice = ''}><Icon name="close" size={16}/></button></div>
 			{/if}
 
 			{#if primaryView === 'home'}
-				<HomeWorkspace {locale} source={homeSource} {recording} disabled={recording || finalizing || busy || (!browserMode && !model.installed) || (homeSource === 'application' && !appCaptureSupported)} appSupported={appCaptureSupported} modelInstalled={model.installed} external={browserMode || externalStt.enabled} recent={items} onsource={(source) => { homeSource = source; if (source !== 'file') { liveSource = source; sourceChosen = true; if (source === 'application') openRecordPanel(); } }} onrecord={() => void startHomeCapture()} onimport={() => void pickFiles()} onoptions={openRecordPanel} onselect={(id) => void selectItem(id)} onhistory={() => navigatePrimary('history')} onmodels={() => openSettings('recognition')} />
+				<HomeWorkspace {locale} source={liveSource} recording={recording || finalizing} {paused} disabled={busy || (!browserMode && !model.installed) || (appSource && !appCaptureSupported)} appSupported={appCaptureSupported} modelInstalled={model.installed} external={browserMode || externalStt.enabled} recent={items} onsource={openHomeSource} onrecord={() => void startHomeCapture()} oncurrent={() => void openCurrentRecording()} onimport={() => void pickFiles()} onoptions={openRecordPanel} onselect={(id) => void selectItem(id)} onhistory={() => navigatePrimary('history')} onmodels={() => openSettings('recognition')} />
 			{:else if primaryView === 'compare'}
 				<section class="compare-view" aria-label={locale === 'ru' ? 'Сравнение моделей' : 'Model comparison'}>
 					<header class="view-head">
 						<p class="eyebrow">{locale === 'ru' ? 'СРАВНЕНИЕ' : 'COMPARE'}</p>
 						<h1>{locale === 'ru' ? 'Сравнение моделей' : 'Model comparison'}</h1>
-						<p>{locale === 'ru' ? 'Один и тот же звук, несколько движков. Сначала текст; время и технические метрики — вторичны.' : 'The same audio through several engines. Text comes first; timings and technical metrics are secondary.'}</p>
+						<p>{locale === 'ru' ? 'Один источник. Несколько моделей. Исходная расшифровка сохранена.' : 'One source. Multiple models. Original transcript preserved.'}</p>
 					</header>
 					<label class="compare-picker">{locale === 'ru' ? 'Запись для сравнения' : 'Recording to compare'}
 						<select aria-label={locale === 'ru' ? 'Запись для сравнения' : 'Recording to compare'} value={compareId} onchange={chooseCompareRecording}>
@@ -2191,6 +2289,7 @@
 						{#if !browserMode}
 							<button type="button" class:active={inspectorTab === 'summary' || summaryMode} onclick={() => switchInspector('summary')}>{locale === 'ru' ? 'Саммари' : 'Summary'}</button>
 							<button type="button" class:active={inspectorTab === 'proofread' && !summaryMode} onclick={() => switchInspector('proofread')}>{locale === 'ru' ? 'Корректура' : 'Proofread'}</button>
+							<button type="button" class:active={inspectorTab === 'notes' && !summaryMode} onclick={() => switchInspector('notes')}>{locale === 'ru' ? 'Заметки' : 'Notes'}</button>
 						{/if}
 					</div>
 					<div class="document-meta">
@@ -2260,6 +2359,19 @@
 								{:else}<button class="summary-edit-target" title={locale === 'ru' ? 'Редактировать саммари' : 'Edit summary'} onclick={() => { summaryDraft = summaryText; summaryEditing = true; }}><SummaryView text={summaryText} /></button>{/if}
 							{:else if !summaryBusy}<p>{locale === 'ru' ? 'Нажмите «Суммаризовать», чтобы создать саммари.' : 'Press Summarize to create a summary.'}</p>{/if}
 						{/if}
+					{:else if inspectorTab === 'notes'}
+						<div class="notes-pane">
+							<p class="hint">{locale === 'ru' ? 'Заметки хранятся отдельно от расшифровки и саммари. Вставленные изображения сохраняются как файлы библиотеки и попадают в резервную копию.' : 'Notes are stored separately from the transcript and summary. Pasted images are saved as library files and included in the backup.'}</p>
+							{#if notesEditing}
+								<div class="summary-edit-workspace"><MarkdownEditor bind:value={notesDraft} onchange={(value) => scheduleNotesSave(value)} />
+									<div class="edit-actions"><button class="primary summary-save" disabled={notesSaving} onclick={() => void commitNotes()}>{locale === 'ru' ? 'Сохранить' : 'Save'}</button><button class="ghost" onclick={() => notesEditing = false}>{t.cancel}</button>{#if notesSaving}<span class="hint">{locale === 'ru' ? 'Сохранение…' : 'Saving…'}</span>{/if}</div></div>
+							{:else if notesText}
+								<button class="summary-edit-target" title={locale === 'ru' ? 'Редактировать заметки' : 'Edit notes'} onclick={() => { notesDraft = notesText; notesEditing = true; }}><SummaryView text={notesText} /></button>
+							{:else}
+								<button class="primary" onclick={() => { notesDraft = notesText; notesEditing = true; }}>{locale === 'ru' ? 'Добавить заметку' : 'Add a note'}</button>
+							{/if}
+							{#if notesError}<p role="alert">{notesError}</p>{/if}
+						</div>
 					{:else if inspectorTab === 'proofread'}
 						<div class="proofread-pane">
 							<div class="proofread-head">
@@ -2279,7 +2391,9 @@
 						{#if diarizationBusy}<div class="recognition-status" role="status"><progress aria-label={locale === 'ru' ? 'Диаризация' : 'Diarization'}></progress><span>{locale === 'ru' ? 'Определение говорящих…' : 'Identifying speakers…'}</span></div>{/if}
 						{#if browserMode && browserTracks.length > 1}<label>{locale === 'ru' ? 'Аудиодорожка' : 'Audio track'}<Dropdown variant="select" label={locale === 'ru' ? 'Дорожка' : 'Track'} value={browserTrackChoice} items={[{value:'mix',label:locale === 'ru' ? 'Все дорожки вместе' : 'All tracks mixed'}, ...[...browserTracks].sort((a,b) => Number(b.track === 'system') - Number(a.track === 'system')).map((track) => ({value:track.path,label:track.track === 'system' ? (locale === 'ru' ? 'Система' : 'System') : (locale === 'ru' ? 'Микрофон' : 'Microphone')}))]} onchange={(value) => void chooseBrowserTrack(value)} /></label>{/if}
 						{#if browserMode}<button onclick={() => void resumeRemoteUpload(selected.id)}>{locale === 'ru' ? 'Повторить отправку из архива' : 'Resume archive upload'}</button>{/if}
-						{#if browserMode && mixedSrc}<button class="ghost" onclick={() => void downloadCompactAudio()}>{locale === 'ru' ? 'Скачать аудио' : 'Download audio'} · Opus</button>{/if}
+						{#if browserMode && mixedSrc}<button class="ghost" onclick={() => void downloadCompactAudio()}>{locale === 'ru' ? 'Скачать аудио' : 'Download audio'}</button>{:else if !browserMode && audioSrc && !recording && !finalizing}
+							<Dropdown label={locale === 'ru' ? 'Экспорт аудио' : 'Export audio'} disabled={exportingAudio} items={audioExportFormats} onchange={(value) => void exportSessionAudio(value)} />
+						{/if}
 
 						{#if sentenceView}
 							{#each sentenceGroups as group (group[0].key)}
@@ -2328,11 +2442,11 @@
 					</div>
 				</footer>
 			{:else}
-				<HistoryWorkspace {locale} {items} bind:query onselect={(id) => void selectItem(id)} onimport={() => void pickFiles()} onrecord={() => navigatePrimary('home')} onfolders={() => treeBrowse = !treeBrowse} />
+				<HistoryWorkspace {locale} {items} bind:query selection={librarySelection} {deleting} ontoggle={(ids) => librarySelection = ids} ondelete={requestDeleteIds} onselect={(id) => void selectItem(id)} onimport={() => void pickFiles()} onrecord={() => navigatePrimary('home')} onfolders={() => treeBrowse = !treeBrowse} />
 			{/if}
 			{#if captureHealth}<div class="toast" role="status">{captureHealth}</div>{/if}
-			{#if error}<div class="toast" role="alert"><span>{error}</span><button title={locale === 'ru' ? 'Закрыть' : 'Dismiss'} aria-label={locale === 'ru' ? 'Закрыть ошибку' : 'Dismiss error'} onclick={() => error = ''}>×</button></div>{/if}
-			{#if confirmDelete}{#if selected}<div class="modal-wrap"><button class="modal-backdrop" aria-label={t.cancel} onclick={() => confirmDelete = false}></button><div class="modal" role="dialog" aria-modal="true" tabindex={-1} aria-label={t.remove}><h2>{t.remove}?</h2><p>{selected.source_filename}</p><div class="modal-actions"><button class="danger-solid" onclick={() => { const id = selected.id; confirmDelete = false; void action('delete_history', id); }}>{t.remove}</button><button class="ghost" onclick={() => confirmDelete = false}>{t.cancel}</button></div></div></div>{/if}{/if}
+			{#if error}<div class="toast" role="alert"><ErrorNotice {error} {locale}/><button title={locale === 'ru' ? 'Закрыть' : 'Dismiss'} aria-label={locale === 'ru' ? 'Закрыть ошибку' : 'Dismiss error'} onclick={() => error = ''}>×</button></div>{/if}
+			{#if confirmDelete}<div class="modal-wrap"><button class="modal-backdrop" disabled={deleting} aria-label={t.cancel} onclick={() => confirmDelete = false}></button><div class="modal" role="dialog" aria-modal="true" tabindex={-1} aria-label={t.remove}><h2>{t.remove}?</h2><p>{deleteIds.length === 1 ? items.find(item => item.id === deleteIds[0])?.source_filename : (locale === 'ru' ? `Выбрано записей: ${deleteIds.length}. Локальные архивы будут удалены.` : `${deleteIds.length} recordings selected. Local archives will be deleted.`)}</p><div class="modal-actions"><button class="danger-solid" disabled={deleting} onclick={() => void deleteConfirmed()}>{t.remove}</button><button class="ghost" disabled={deleting} onclick={() => confirmDelete = false}>{t.cancel}</button></div></div></div>{/if}
 		</main>
 	{/if}
 </div>
@@ -2354,6 +2468,10 @@
 			{#if googleUploading}<p role="status">{locale === 'ru' ? 'Подготовка к отправке' : 'Preparing upload'}: {driveTransferLabel} <progress></progress></p>{/if}
 			{#if driveQueue.uploading || driveQueue.pending}<p role="status">{locale === 'ru' ? 'Очередь Drive' : 'Drive queue'}: {driveQueue.uploading} / {driveQueue.pending} <progress></progress></p>{/if}
 			{#if driveQueue.uploading && driveUploadProgress}{@const uploadPercent = driveUploadProgress.total > 0 ? Math.min(99, Math.floor(100 * driveUploadProgress.bytes / driveUploadProgress.total)) : 0}<p role="status">{items.find((item) => item.id === driveUploadProgress?.recording)?.source_filename ?? ''} · {driveUploadProgress.phase === 'verifying' ? (locale === 'ru' ? 'Проверка' : 'Verifying') : (locale === 'ru' ? 'Подготовлено к отправке' : 'Read for upload')} <progress max="100" value={uploadPercent}></progress> {uploadPercent}%</p>{/if}
+			{#if !browserMode}
+				<LibraryBackupPanel connected={googleConnected} {locale} onnotify={(message) => notify(message)} />
+				<h2 class="drive-section-title">{locale === 'ru' ? 'Копии записей' : 'Recording snapshots'}</h2>
+			{/if}
 			<p>{locale === 'ru' ? 'Восстановление создаёт отдельную локальную копию, не заменяя текущие правки. Удаление локальной записи не удаляет её копии в Drive.' : 'Restore creates a separate local copy without replacing current edits. Deleting a local recording does not delete its Drive backups.'}</p>
 			{#if driveLoading}<p role="status">{driveDownloadProgress?.phase === 'verifying' ? (locale === 'ru' ? 'Проверка целостности' : 'Verifying integrity') : driveDownloadProgress?.phase === 'verified' ? (locale === 'ru' ? 'Дорожка проверена' : 'Track verified') : (locale === 'ru' ? 'Загрузка и проверка…' : 'Loading and verifying…')} {driveTransferLabel} {#if driveDownloadProgress?.total}{@const downloadPercent = driveDownloadProgress.phase === 'verified' ? 100 : Math.min(99, Math.floor(100 * driveDownloadProgress.downloaded / driveDownloadProgress.total))}<progress max="100" value={downloadPercent}></progress> {downloadPercent}% · {driveDownloadProgress.track + 1}/{driveDownloadProgress.tracks}{:else}<progress></progress>{/if}</p>
 			{:else if driveDiscoveryError}<p role="alert">{driveDiscoveryError}</p>
@@ -2379,14 +2497,15 @@
 <div class="settings-region">
 	<SettingsWorkspace
 		bind:locale
+		bind:uiScale
 		bind:tab={settingsTab}
-		dirty={savedSentenceView !== sentenceView || savedTheme !== theme || savedLocale !== locale || JSON.stringify(savedSettings) !== JSON.stringify({ source: summarySource, endpoint: summaryEndpoint, model: summaryModel, ollama: ollamaModel, gguf: ggufPath, temperature: summaryTemp, max_tokens: summaryMaxTokens, timeout_secs: summaryTimeoutSecs }) || JSON.stringify(savedWorkstationPrefs) !== JSON.stringify(wsSettings) || Boolean(summaryApiKey)}
+		dirty={savedSentenceView !== sentenceView || savedTheme !== theme || savedLocale !== locale || savedUiScale !== uiScale || JSON.stringify(savedSettings) !== JSON.stringify({ source: summarySource, endpoint: summaryEndpoint, model: summaryModel, ollama: ollamaModel, gguf: ggufPath, temperature: summaryTemp, max_tokens: summaryMaxTokens, timeout_secs: summaryTimeoutSecs }) || JSON.stringify(savedWorkstationPrefs) !== JSON.stringify(wsSettings) || Boolean(summaryApiKey)}
 		onclose={cancelSettings}
 		oncancel={cancelSettings}
 		onsave={() => void saveSettings()}
 		{theme} {setTheme}
 		{shortcutSupported} {browserMode} bind:shortcutValue {shortcutBusy} {shortcutActive} {shortcutEnabled} {shortcutError} {setRecordShortcut}
-		bind:wsSettings bind:sentenceView {asrCatalogLoading} {asrCatalog} {asrAction} {asrDownloadPending} {model} {recording} {finalizing} {asrCatalogError}
+		bind:wsSettings bind:sentenceView {asrCatalogLoading} {asrCatalog} {asrAction} {asrDownloadPending} {asrDownloadVariant} {model} {recording} {finalizing} {asrCatalogError}
 		useAsrVariant={(variant) => void useAsrVariant(variant)}
 		cancelModelDownload={() => void invoke('cancel_model_download')}
 		bind:gpuStatus {deviceConfig} {updateDeviceConfig} {cudaInstalling} {cudaProgress} {cudaError} {sidecarStatus} {sidecarInstalling} {sidecarProgress} {sidecarError}
@@ -2533,49 +2652,7 @@
 		display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
 		min-width: 0;
 	}
-	.profile-pill, .gpu-pill, .hotkey-pill, .live-chip {
-		display: inline-flex; align-items: center; gap: 6px;
-		height: 30px; padding: 0 11px;
-		border: 1px solid var(--border);
-		border-radius: 999px;
-		background: var(--surface-2);
-		font-size: 12px;
-	}
-	.gpu-pill:not(.gpu-warn) {
-		background: var(--ok-bg);
-		border-color: var(--ok-border);
-		color: var(--ok-text);
-	}
-	.profile-pill span { color: var(--muted); font-size: 11px; }
-	.profile-pill select {
-		border: 0; background: transparent; font-weight: 600; font-size: 12px;
-		cursor: pointer; padding-right: 4px; outline: none;
-	}
-	.profile-pill select option { background: var(--surface); color: var(--text); }
-	.gpu-pill { cursor: pointer; font-weight: 600; }
-	.gpu-pill small { opacity: 0.85; font-weight: 500; font-family: var(--mono); font-size: 11px; }
-	.gpu-pill.gpu-warn { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, var(--surface)); }
-	.gpu-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
-	.gpu-dot.gpu-ok { background: var(--ok); }
-	.hotkey-pill { font-family: var(--mono); font-size: 11px; color: var(--muted); }
 
-	.live-chip {
-		border-color: var(--danger);
-		background: color-mix(in srgb, var(--danger) 14%, var(--surface));
-		font-family: var(--mono); font-weight: 700;
-	}
-	.rec-pulse {
-		width: 8px; height: 8px; border-radius: 50%;
-		background: var(--danger);
-		animation: pulseRec 1.2s ease-in-out infinite;
-	}
-	@keyframes pulseRec { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
-	.mini-btn {
-		border: 1px solid var(--border); background: var(--surface);
-		border-radius: 6px; width: 22px; height: 22px; padding: 0;
-		display: grid; place-items: center; font-size: 11px; cursor: pointer;
-	}
-	.mini-btn.stop { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 50%, var(--border)); }
 
 	.header-actions { display: flex; align-items: center; gap: 6px; }
 	.header-actions > button.ghost {
@@ -2583,86 +2660,10 @@
 		width: 34px; height: 34px; padding: 0; border-radius: 8px;
 		border: 1px solid var(--border); background: var(--surface-2);
 	}
-	.record-toggle {
-		display: inline-flex; align-items: center; gap: 7px;
-		height: 34px; padding: 0 14px;
-		border-radius: 8px; border: 1px solid var(--accent);
-		background: var(--accent); color: #fff;
-		font-weight: 700; font-size: 12.5px; cursor: pointer; white-space: nowrap;
-		box-shadow: 0 1px 3px rgba(232, 99, 37, 0.25);
-	}
-	.record-toggle:hover { background: var(--accent-hover); }
-	.record-dot { width: 8px; height: 8px; border-radius: 50%; background: #fff; }
-	.record-dot.active { background: #fde047; animation: pulseRec 1.1s infinite; }
 
-	/* Variant A: Docked Capture Console (never resets transcript) */
-	.capture-drawer {
-		grid-column: 1 / -1;
-		border-bottom: 1px solid var(--border);
-		background: var(--surface-2);
-		padding: 12px 18px 14px;
-		display: grid; gap: 10px;
-		z-index: 25;
-	}
-	.capture-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-	.capture-heading h2 { margin: 0; font-size: 15px; font-weight: 700; }
-	.capture-heading p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
-	.capture-head-badges { display: flex; align-items: center; gap: 8px; }
-	.chip-badge {
-		font-size: 11px; padding: 3px 9px; border-radius: 999px;
-		background: var(--surface); border: 1px solid var(--border);
-	}
-	.close-capture { width: 30px; height: 30px; padding: 0; font-size: 18px; line-height: 1; }
-	.capture-grid {
-		display: grid;
-		grid-template-columns: repeat(3, minmax(0, 1fr));
-		gap: 12px;
-		align-items: start;
-	}
-	.capture-col {
-		display: flex; flex-direction: column; gap: 8px; min-width: 0;
-		padding: 10px 12px; border-radius: 10px;
-		background: var(--surface); border: 1px solid var(--border);
-	}
-	.capture-col label { display: grid; gap: 4px; font-size: 12px; font-weight: 600; }
-	.capture-col input[type="search"], .capture-col select {
-		width: 100%; min-width: 0; padding: 7px 9px;
-		border: 1px solid var(--border); border-radius: 7px;
-		background: var(--surface-2); color: var(--text); font-weight: 400;
-	}
-	.picker-card { display: grid; gap: 6px; }
-	.picker-bar { display: flex; gap: 6px; align-items: center; }
-	.picker-bar input { flex: 1; }
-	.picker-toggle { display: flex !important; align-items: center; gap: 6px; font-weight: 500 !important; font-size: 11.5px !important; }
-	.capture-exe { font-family: var(--mono); font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
-	.warn-inline {
-		margin: 0; padding: 6px 8px; border-radius: 6px;
-		border: 1px solid var(--warn);
-		background: color-mix(in srgb, var(--warn) 12%, transparent);
-		font-size: 11.5px; line-height: 1.35;
-	}
-	.capture-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-	.gain-row { display: flex; align-items: center; gap: 8px; }
-	.gain-row input { flex: 1; accent-color: var(--accent); }
-	.gain-row b { font-size: 12px; min-width: 34px; text-align: right; font-family: var(--mono); }
-	.meters { display: grid; gap: 6px; }
-	.meter-row { display: grid; grid-template-columns: 80px 1fr 48px; align-items: center; gap: 8px; font-size: 11.5px; }
-	.meter-bar { height: 7px; border-radius: 999px; background: var(--surface-2); overflow: hidden; border: 1px solid var(--border); }
-	.meter-bar i { display: block; height: 100%; width: calc(var(--level) * 100%); background: var(--ok); transition: width 0.1s linear; }
-	.meter-bar i.sys { background: var(--accent); }
-	.meter-row small { font-family: var(--mono); color: var(--muted); text-align: right; }
-	.timer-readout { display: flex; justify-content: space-between; align-items: baseline; padding: 4px 2px; }
-	.timer-readout strong { font: 700 20px var(--mono); letter-spacing: 0.02em; }
-	.timer-readout span { font-size: 11.5px; color: var(--muted); }
-	.transport { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-	.transport button {
-		display: flex; align-items: center; justify-content: center; gap: 5px;
-		height: 36px; padding: 0 8px; border-radius: 8px; font-weight: 700; font-size: 12.5px; cursor: pointer;
-	}
-	.transport .record-action { background: var(--danger); border: 1px solid var(--danger); color: #fff; }
-	.transport .ghost { border: 1px solid var(--border); background: var(--surface-2); }
-	.transport-large { font-size: 18px; line-height: 1; }
-	.pause-action.pressed { background: var(--accent-soft); border-color: var(--accent); }
+
+	.recording-connection { display:grid;gap:5px;font-size:12px;color:var(--muted); }
+	.recording-connection input { width:100%;min-width:0; }
 
 	/* Variant B Left Column: Sessions Tree */
 	.sessions-pane {
@@ -2755,18 +2756,29 @@
 		display: flex; flex-direction: column;
 		background: var(--bg); position: relative;
 	}
-	.live-strip {
-		display: flex; align-items: center; gap: 14px; padding: 6px 18px;
-		background: var(--danger); color: #fff; font: 700 11px var(--mono);
-	}
-	.live-strip span { display: inline-flex; align-items: center; gap: 6px; }
-	.live-strip i { display: block; width: 64px; height: 5px; border-radius: 3px; background: linear-gradient(90deg, #fff calc(var(--level)*100%), #ffffff44 0); }
+
 	.alert-strip {
 		display: flex; justify-content: space-between; align-items: center; gap: 10px;
 		padding: 7px 16px; font-size: 12px; border-bottom: 1px solid var(--border);
 	}
 	.alert-strip.warn { background: color-mix(in srgb, var(--warn) 14%, var(--surface)); }
 	.alert-strip.ok { background: color-mix(in srgb, var(--ok) 14%, var(--surface)); }
+	.recorder-failure {
+		display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 14px;
+		padding: 10px 16px; border-bottom: 1px solid color-mix(in srgb, var(--danger) 40%, var(--border));
+		background: color-mix(in srgb, var(--danger) 10%, var(--surface)); font-size: 12.5px;
+	}
+	.recorder-failure-copy { display: grid; gap: 2px; min-width: 0; }
+	.recorder-failure-copy strong { color: var(--danger); font-size: 13px; }
+
+	.recorder-failure-actions { display: flex; align-items: start; gap: 6px; }
+	.recorder-failure .technical-details { grid-column: 1 / -1; }
+	.recorder-failure-detail {
+		margin: 4px 0 0; padding: 8px 10px; max-height: 180px; overflow: auto;
+		border: 1px solid var(--border); border-radius: 6px; background: var(--bg);
+		font: 11px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+		user-select: text;
+	}
 
 	.document-head {
 		padding: 12px 20px 10px;
@@ -2839,6 +2851,7 @@
 	}
 	.edit-actions { display: flex; gap: 8px; margin-top: 6px; }
 	.proofread-pane { display: grid; gap: 10px; }
+	.notes-pane { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
 	.proofread-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 
 	footer {
@@ -2872,11 +2885,7 @@
 	}
 	.header-actions :global(.drive-menu-content) { bottom: auto; top: calc(100% + 6px); left: auto; right: 0; }
 
-	.capture-advanced-box {
-		display: grid; gap: 8px; padding: 8px 10px;
-		border-radius: 8px; border: 1px dashed var(--border); background: var(--surface-2);
-	}
-	.box-subhead { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+
 
 
 	.hint { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
@@ -2915,6 +2924,7 @@
 
 	.drive-page { position: fixed; inset: 54px 0 0; overflow: auto; background: var(--bg); padding: 28px clamp(20px, 5vw, 72px); z-index: 40; }
 	.drive-page-content { max-width: 980px; margin: 0 auto; display: grid; gap: 12px; }
+	.drive-section-title { margin: 18px 0 0; font: 500 13px var(--sans); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
 	.drive-columns, .drive-row { display: grid; grid-template-columns: 1fr 100px 160px; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); }
 
 
@@ -2951,10 +2961,10 @@
 	.processing-body { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding-top: 6px; }
 	.doc-status-line { font-variant-numeric: tabular-nums; }
 	.doc-error { color: var(--warn); }
-	.capture-no-fallback { color: var(--warn); font-weight: 600; }
+
 	.technical-details { margin-top: 2px; }
 	.technical-details summary { cursor: pointer; color: var(--muted-2); font-size: 11px; }
-	.technical-body { display: grid; gap: 4px; padding-top: 4px; }
+
 	.settings-tabs button[aria-pressed="true"] { color: var(--accent-bright); }
 
 	@media (max-width: 980px) {
@@ -2965,7 +2975,6 @@
 	}
 	@media (max-width: 1060px) {
 		.call-map { display: none; }
-		.capture-grid { grid-template-columns: 1fr; }
 	}
 	@media (max-width: 740px) {
 		.app-shell { grid-template-columns: 1fr; grid-template-rows: auto auto 220px minmax(0, 1fr); }

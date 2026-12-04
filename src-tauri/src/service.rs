@@ -206,6 +206,34 @@ impl LiveServiceState {
             finalization_cancel: Mutex::new(None),
         }
     }
+
+    /// Serialises model/backend reconfiguration against the live lifecycle.
+    ///
+    /// Holding the returned guard makes "nothing is recording or finalizing"
+    /// atomic with the caller's mutation, so a start cannot slip in between the
+    /// check and the write. The lock order matches `start_live`
+    /// (inference gate, then lifecycle, then capture): callers of this guard
+    /// must not already hold the inference gate.
+    fn reconfiguration_guard(&self) -> Result<std::sync::MutexGuard<'_, ()>, ServiceError> {
+        let guard = self
+            .lifecycle
+            .try_lock()
+            .map_err(|_| ServiceError::internal("live lifecycle transition in progress"))?;
+        if self.finalizing.load(Ordering::SeqCst) {
+            return Err(ServiceError::internal("recording is finalizing"));
+        }
+        if self
+            .capture
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+        {
+            return Err(ServiceError::internal(
+                "Stop the active recording before changing ASR settings",
+            ));
+        }
+        Ok(guard)
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -215,12 +243,6 @@ struct AsrModelCatalogPayload {
 }
 
 #[derive(serde::Deserialize)]
-struct TrackOffset {
-    file: String,
-    #[serde(default)]
-    offset_seconds: f64,
-}
-
 #[derive(serde::Serialize)]
 struct RecordShortcutPayload {
     enabled: bool,
@@ -769,29 +791,42 @@ impl VoxstenService {
         if id.is_empty() || id.contains(['/', '\\']) || id.contains("..") {
             return Err(ServiceError::invalid_args("invalid transcription ID"));
         }
-        let record = self
-            .lock_store()?
-            .get(id)
-            .map_err(|e| ServiceError::internal(e.to_string()))?
-            .ok_or_else(|| ServiceError::not_found("transcription not found"))?;
-        if matches!(
-            record.status,
-            TranscriptionStatus::Queued
-                | TranscriptionStatus::Preparing
-                | TranscriptionStatus::Transcribing
-        ) {
-            return Err(ServiceError::invalid_args(
-                "active transcription cannot be deleted",
-            ));
-        }
         let directory = self.profile.data_dir.join("live").join(id);
-        if directory.exists() {
-            std::fs::remove_dir_all(directory)
+        // Validate and delete the row while holding the store lock. A worker
+        // cannot move the row to an active state between the two steps, and a
+        // rejected DB delete leaves the archived audio untouched.
+        {
+            let mut store = self.lock_store()?;
+            let record = store
+                .get(id)
+                .map_err(|e| ServiceError::internal(e.to_string()))?
+                .ok_or_else(|| ServiceError::not_found("transcription not found"))?;
+            if matches!(
+                record.status,
+                TranscriptionStatus::Queued
+                    | TranscriptionStatus::Preparing
+                    | TranscriptionStatus::Transcribing
+            ) {
+                return Err(ServiceError::invalid_args(
+                    "active transcription cannot be deleted",
+                ));
+            }
+            store
+                .delete_history(id)
                 .map_err(|e| ServiceError::internal(e.to_string()))?;
         }
-        self.lock_store()?
-            .delete_history(id)
-            .map_err(|e| ServiceError::internal(e.to_string()))
+        // The row is committed as deleted, so the directory is now unreferenced.
+        // A cleanup failure must not resurrect or orphan a surviving row; it is
+        // logged and the delete still succeeds.
+        if directory.exists() {
+            if let Err(error) = std::fs::remove_dir_all(&directory) {
+                crate::debug_log(
+                    &self.debug_log_path(),
+                    &format!("delete_history: could not remove {}: {error}", directory.display()),
+                );
+            }
+        }
+        Ok(())
     }
 
     pub fn load_organization(&self) -> Result<Value, ServiceError> {
@@ -833,7 +868,6 @@ impl VoxstenService {
             .inference
             .try_lock()
             .map_err(|_| ServiceError::internal("Another ASR task is active"))?;
-        self.runtime.unload_asr_resources();
         let _lifecycle = self
             .live
             .lifecycle
@@ -892,6 +926,10 @@ impl VoxstenService {
         } else {
             None
         };
+
+        // Every acceptance check above has passed, so this start will not be
+        // rejected: only now is it safe to drop the shared ASR resources.
+        self.runtime.unload_asr_resources();
 
         let started_ms = crate::now_ms();
         let id = crate::new_live_id(started_ms);
@@ -1499,7 +1537,7 @@ impl VoxstenService {
                 if matches!(
                     path.extension().and_then(|ext| ext.to_str()),
                     Some("flac" | "wav" | "mp3" | "ogg")
-                ) && path.file_stem().and_then(|stem| stem.to_str()) != Some("mixed")
+                ) && !live::is_mixed_archive(&path)
                 {
                     files.push(path.to_string_lossy().into_owned());
                 }
@@ -1524,52 +1562,39 @@ impl VoxstenService {
         if id.is_empty() || id.contains(['/', '\\']) || id.contains("..") {
             return Err(ServiceError::invalid_args("invalid transcription ID"));
         }
-        let directory = self.profile.data_dir.join("live").join(id);
-        let mut inputs: Vec<PathBuf> = std::fs::read_dir(&directory)
+        // Mixing reads archives that an active capture/finalization may still be
+        // publishing. Refuse before touching the folder, mirroring the other
+        // playback/export guards.
+        let record = self
+            .lock_store()?
+            .get(id)
             .map_err(|e| ServiceError::internal(e.to_string()))?
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                matches!(
-                    path.extension().and_then(|ext| ext.to_str()),
-                    Some("flac" | "wav" | "mp3" | "ogg")
-                ) && path.file_stem().and_then(|stem| stem.to_str()) != Some("mixed")
-            })
-            .collect();
-        inputs.sort();
-        if inputs.is_empty() {
-            return Err(ServiceError::not_found("no archived audio"));
+            .ok_or_else(|| ServiceError::not_found("transcription not found"))?;
+        if matches!(
+            record.status,
+            TranscriptionStatus::Queued
+                | TranscriptionStatus::Preparing
+                | TranscriptionStatus::Transcribing
+        ) {
+            return Err(ServiceError::invalid_args(
+                "recording is active; stop it before mixing",
+            ));
         }
-        if inputs.len() == 1 {
-            return Ok(inputs[0].to_string_lossy().into_owned());
+        let directory = self.profile.data_dir.join("live").join(id);
+        // Shared with the export command: reads the timestamped manifest and
+        // skips every previous mixed render, so a session is always rebuilt
+        // from its archived sources in timeline order.
+        let tracks = crate::audio_export::archived_track_sources(&directory)
+            .map_err(|error| ServiceError::not_found(error.to_string()))?;
+        if tracks.len() == 1 {
+            return Ok(tracks[0].0.to_string_lossy().into_owned());
         }
-        let offsets: HashMap<String, f64> = std::fs::read_to_string(directory.join("tracks.json"))
-            .ok()
-            .and_then(|text| serde_json::from_str::<Vec<TrackOffset>>(&text).ok())
-            .map(|tracks| {
-                tracks
-                    .into_iter()
-                    .map(|t| (t.file, t.offset_seconds.max(0.0)))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let extension = inputs
+        let extension = tracks
             .first()
-            .and_then(|p| p.extension())
-            .and_then(|e| e.to_str())
+            .and_then(|(path, _)| path.extension())
+            .and_then(|extension| extension.to_str())
             .unwrap_or("wav")
             .to_ascii_lowercase();
-        let tracks: Vec<(PathBuf, f64)> = inputs
-            .into_iter()
-            .map(|path| {
-                let offset = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .and_then(|n| offsets.get(n).copied())
-                    .unwrap_or(0.0);
-                (path, offset)
-            })
-            .collect();
         let output = directory.join(format!("mixed.{extension}"));
         let newest_input = tracks
             .iter()
@@ -1577,9 +1602,9 @@ impl VoxstenService {
             .max();
         let output_fresh = std::fs::metadata(&output)
             .ok()
-            .and_then(|m| m.modified().ok());
+            .and_then(|metadata| metadata.modified().ok());
         let rebuild = match (newest_input, output_fresh) {
-            (Some(i), Some(o)) => i > o,
+            (Some(input), Some(output)) => input > output,
             _ => true,
         };
         if rebuild {
@@ -1886,6 +1911,7 @@ impl VoxstenService {
     pub fn select_asr_model(&self, variant: &str) -> Result<(), ServiceError> {
         let variant =
             ModelVariant::parse(variant).map_err(|e| ServiceError::invalid_args(e.to_string()))?;
+        let _guard = self.live.reconfiguration_guard()?;
         self.models
             .select(variant)
             .map_err(|e| ServiceError::internal(e.to_string()))
@@ -1958,6 +1984,7 @@ impl VoxstenService {
         &self,
         config: gpu_runtime::DeviceConfig,
     ) -> Result<gpu_runtime::DeviceConfig, ServiceError> {
+        let _guard = self.live.reconfiguration_guard()?;
         let json =
             serde_json::to_string(&config).map_err(|e| ServiceError::internal(e.to_string()))?;
         self.lock_store()?
@@ -3751,7 +3778,7 @@ impl FileProcessor for ServiceQueueProcessor {
                 })
                 .unwrap_or(1.0);
             set_total(1)?;
-            let res = sidecar_asr::transcribe_with_sidecar(
+            let res = sidecar_asr::transcribe_with_sidecar_cancellable(
                 &job.id,
                 &self.runtime.app_data_dir,
                 Some(&self.directory),
@@ -3760,6 +3787,7 @@ impl FileProcessor for ServiceQueueProcessor {
                 audio_path,
                 dur_hint,
                 &device_config,
+                is_cancelled,
             )
             .map_err(|e| e.to_string())?;
             for mut seg in res.segments {
@@ -4061,7 +4089,18 @@ fn stop_live_blocking(
             crate::now_ms(),
         ) {
             let message = format!("Audio archive saved but final metadata commit failed: {error}");
-            let _ = store.fail_if_not_cancelled(&id, &message, crate::now_ms());
+            if !store
+                .fail_live_archive(
+                    &id,
+                    &message,
+                    Some(duration),
+                    files.first().map(String::as_str),
+                    crate::now_ms(),
+                )
+                .unwrap_or(false)
+            {
+                let _ = store.fail_if_not_cancelled(&id, &message, crate::now_ms());
+            }
             let _ = worker_tx.send(());
             return Err(message);
         }
@@ -4084,7 +4123,16 @@ fn stop_live_blocking(
     if let Some(error) = live_error.or(capture_error) {
         if store.is_cancelled(&id).unwrap_or(false) {
             let _ = store.acknowledge_cancel(&id, crate::now_ms());
-        } else {
+        } else if !store
+            .fail_live_archive(
+                &id,
+                &error,
+                Some(duration),
+                files.first().map(String::as_str),
+                crate::now_ms(),
+            )
+            .unwrap_or(false)
+        {
             let _ = store.fail_if_not_cancelled(&id, &error, crate::now_ms());
         }
         drop(capture);
@@ -4106,7 +4154,18 @@ fn stop_live_blocking(
         crate::now_ms(),
     ) {
         let message = format!("Audio archive saved but final metadata commit failed: {error}");
-        let _ = store.fail_if_not_cancelled(&id, &message, crate::now_ms());
+        if !store
+            .fail_live_archive(
+                &id,
+                &message,
+                Some(duration),
+                files.first().map(String::as_str),
+                crate::now_ms(),
+            )
+            .unwrap_or(false)
+        {
+            let _ = store.fail_if_not_cancelled(&id, &message, crate::now_ms());
+        }
         let _ = worker_tx.send(());
         return Err(message);
     }
@@ -4427,6 +4486,331 @@ mod tests {
         );
         assert_eq!(reset.theme, profiles::WorkstationSettings::default().theme);
         drop(svc2);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn isolated_service(tag: &str) -> (PathBuf, Arc<VoxstenService>) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base =
+            std::env::temp_dir().join(format!("voxsten-live-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+
+        let guard = crate::secret_store::test_env_lock();
+        unsafe {
+            std::env::set_var("VOXSTEN_PROFILE_BASE", &base);
+            std::env::set_var("VOXSTEN_REQUIRE_ISOLATED_PROFILE", "1");
+            std::env::set_var("VOXSTEN_TEST_KEYRING", "1");
+        }
+        let svc = VoxstenService::create(false, Arc::new(NoopSink)).unwrap();
+        unsafe {
+            std::env::remove_var("VOXSTEN_PROFILE_BASE");
+            std::env::remove_var("VOXSTEN_REQUIRE_ISOLATED_PROFILE");
+            std::env::remove_var("VOXSTEN_TEST_KEYRING");
+        }
+        drop(guard);
+        (base, svc)
+    }
+
+    /// A start that is refused must not touch the shared ASR processor: the
+    /// previous session (or another ASR task) may still be using it.
+    #[test]
+    fn rejected_live_start_keeps_shared_asr_resources_loaded() {
+        let (base, svc) = isolated_service("start-guard");
+        svc.live.finalizing.store(true, Ordering::SeqCst);
+        let generation = svc.runtime.shared_processor_gen.load(Ordering::Acquire);
+
+        let error = svc
+            .start_live(LiveSource::Microphone, None, String::new(), None, None, 1.0)
+            .err()
+            .expect("a finalizing session must reject a new live start");
+        assert!(error.message.contains("finalizing"), "{}", error.message);
+        assert_eq!(
+            svc.runtime.shared_processor_gen.load(Ordering::Acquire),
+            generation,
+            "a rejected start must not unload the shared ASR processor"
+        );
+
+        svc.live.finalizing.store(false, Ordering::SeqCst);
+        drop(svc);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Model and backend selection race with a live start unless they share the
+    /// lifecycle lock. While a session is finalizing or capturing they must be
+    /// refused outright, and a refusal must not unload ASR resources.
+    #[test]
+    fn reconfiguration_is_refused_while_live_or_finalizing() {
+        let (base, svc) = isolated_service("reconfig-guard");
+        let generation = svc.runtime.shared_processor_gen.load(Ordering::Acquire);
+        let selected = svc.models.selected().id();
+
+        assert!(
+            svc.live.reconfiguration_guard().is_ok(),
+            "idle state must allow it"
+        );
+
+        svc.live.finalizing.store(true, Ordering::SeqCst);
+        let model_error = svc
+            .select_asr_model(selected)
+            .err()
+            .expect("finalizing must refuse model selection");
+        assert!(
+            model_error.message.contains("finalizing"),
+            "{}",
+            model_error.message
+        );
+        let config_error = svc
+            .set_device_config(svc.get_device_config())
+            .err()
+            .expect("finalizing must refuse backend changes");
+        assert!(
+            config_error.message.contains("finalizing"),
+            "{}",
+            config_error.message
+        );
+        assert_eq!(
+            svc.runtime.shared_processor_gen.load(Ordering::Acquire),
+            generation,
+            "a refused backend change must not unload ASR resources"
+        );
+
+        svc.live.finalizing.store(false, Ordering::SeqCst);
+        let capture = live::LiveCapture::new(
+            "guard-session".into(),
+            0,
+            LiveSource::Microphone,
+            None,
+            false,
+            ArchiveFormat::Ogg,
+            1.0,
+            base.join("live").join("guard-session"),
+            None,
+        );
+        *svc.live.capture.lock().unwrap() = Some(Arc::new(Mutex::new(capture)));
+        let model_error = svc
+            .select_asr_model(selected)
+            .err()
+            .expect("an active capture must refuse model selection");
+        assert!(
+            model_error.message.contains("Stop the active recording"),
+            "{}",
+            model_error.message
+        );
+        let config_error = svc
+            .set_device_config(svc.get_device_config())
+            .err()
+            .expect("an active capture must refuse backend changes");
+        assert!(
+            config_error.message.contains("Stop the active recording"),
+            "{}",
+            config_error.message
+        );
+        assert_eq!(
+            svc.runtime.shared_processor_gen.load(Ordering::Acquire),
+            generation,
+            "a refused backend change must not unload ASR resources"
+        );
+
+        *svc.live.capture.lock().unwrap() = None;
+        assert!(
+            svc.live.reconfiguration_guard().is_ok(),
+            "the lifecycle lock must be released after a refusal"
+        );
+        drop(svc);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn test_live_record(id: &str, status: TranscriptionStatus) -> Transcription {
+        Transcription {
+            id: id.into(),
+            kind: TranscriptionKind::Live,
+            source_filename: format!("{id}.ogg"),
+            source_path: String::new(),
+            source_size_bytes: 0,
+            source_modified_ms: 0,
+            created_ms: 1_700_000_000_000,
+            started_ms: Some(1_700_000_000_000),
+            completed_ms: Some(1_700_000_001_000),
+            status,
+            duration_seconds: Some(1.0),
+            model_version: "gigaam-v3".into(),
+            error: None,
+            audio_path: None,
+            completed_chunks: 1,
+            total_chunks: Some(1),
+            queue_visible: true,
+        }
+    }
+
+    fn write_test_wav(path: &Path, seconds: f32) {
+        let samples = vec![0.2_f32; (48_000.0 * seconds).round() as usize];
+        crate::pipeline::write_mono_48k_wav(&samples, path).unwrap();
+    }
+
+    fn wav_seconds(path: &Path) -> f64 {
+        let reader = hound::WavReader::open(path).unwrap();
+        let spec = reader.spec();
+        reader.len() as f64 / spec.channels as f64 / spec.sample_rate as f64
+    }
+
+    /// The mix must read the timestamped manifest (never the legacy
+    /// `tracks.json`) and must never treat a previous mixed render as a source
+    /// track, including timestamped renders.
+    #[test]
+    fn mixed_session_audio_uses_timestamped_manifest_and_skips_mixed_renders() {
+        let (base, svc) = isolated_service("mix-manifest");
+        let id = "mix-session";
+        let directory = svc.profile().data_dir.join("live").join(id);
+        std::fs::create_dir_all(&directory).unwrap();
+        write_test_wav(&directory.join("microphone-20240101-000000.wav"), 0.25);
+        write_test_wav(&directory.join("system-20240101-000000.wav"), 0.25);
+        // A stale timestamped mix is longer than the real timeline. Including
+        // it would make the output at least two seconds long.
+        write_test_wav(&directory.join("mixed-20240101-000000.wav"), 2.0);
+        std::fs::write(
+            directory.join("tracks.json"),
+            r#"[{"file":"microphone-20240101-000000.wav","offset_seconds":0.0},{"file":"system-20240101-000000.wav","offset_seconds":0.0}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            directory.join("tracks-20240101-000000.json"),
+            r#"[{"file":"microphone-20240101-000000.wav","offset_seconds":0.0},{"file":"system-20240101-000000.wav","offset_seconds":0.25}]"#,
+        )
+        .unwrap();
+        svc.lock_store()
+            .unwrap()
+            .insert_live_session(&test_live_record(id, TranscriptionStatus::Completed))
+            .unwrap();
+
+        let mixed = svc.mixed_session_audio(id).unwrap();
+        assert_eq!(Path::new(&mixed), directory.join("mixed.wav"));
+        let seconds = wav_seconds(Path::new(&mixed));
+        assert!(
+            (seconds - 0.5).abs() < 0.002,
+            "expected the timestamped 0.25s offset to yield a 0.5s mix, got {seconds}s"
+        );
+        drop(svc);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Mixing reads (and may lazily recover) archives, so an active session
+    /// must be refused before the folder is touched.
+    #[test]
+    fn mixed_session_audio_refuses_active_session_without_writing_a_mix() {
+        let (base, svc) = isolated_service("mix-active");
+        let id = "active-session";
+        let directory = svc.profile().data_dir.join("live").join(id);
+        std::fs::create_dir_all(&directory).unwrap();
+        write_test_wav(&directory.join("microphone-20240101-000000.wav"), 0.1);
+        write_test_wav(&directory.join("system-20240101-000000.wav"), 0.1);
+        svc.lock_store()
+            .unwrap()
+            .insert_live_session(&test_live_record(id, TranscriptionStatus::Transcribing))
+            .unwrap();
+
+        let error = svc.mixed_session_audio(id).unwrap_err();
+        assert!(
+            error.message.contains("active"),
+            "active sessions must be refused: {}",
+            error.message
+        );
+        assert!(!directory.join("mixed.wav").exists());
+        drop(svc);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Playback track listing must hide every mixed render, not only the exact
+    /// legacy `mixed` stem.
+    #[test]
+    fn session_audio_files_hides_timestamped_mixed_renders() {
+        let (base, svc) = isolated_service("session-files");
+        let id = "files-session";
+        let directory = svc.profile().data_dir.join("live").join(id);
+        std::fs::create_dir_all(&directory).unwrap();
+        write_test_wav(&directory.join("microphone-20240101-000000.wav"), 0.05);
+        write_test_wav(&directory.join("system-20240101-000000.wav"), 0.05);
+        write_test_wav(&directory.join("mixed.wav"), 0.05);
+        write_test_wav(&directory.join("mixed-20240101-000000.wav"), 0.05);
+        svc.lock_store()
+            .unwrap()
+            .insert_live_session(&test_live_record(id, TranscriptionStatus::Completed))
+            .unwrap();
+
+        let files = svc.session_audio_files(id).unwrap();
+        let names: Vec<&str> = files
+            .iter()
+            .map(|file| {
+                Path::new(file)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(
+            names,
+            vec!["microphone-20240101-000000.wav", "system-20240101-000000.wav"]
+        );
+        drop(svc);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A rejected database delete must not have removed the archived audio, and
+    /// a successful delete must remove the row before the now-unreferenced
+    /// directory.
+    #[test]
+    fn delete_history_preserves_audio_when_database_delete_rejects() {
+        let (base, svc) = isolated_service("delete-order");
+        let id = "delete-session";
+        let directory = svc.profile().data_dir.join("live").join(id);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("microphone.wav"), b"archived audio").unwrap();
+        svc.lock_store()
+            .unwrap()
+            .insert_live_session(&test_live_record(id, TranscriptionStatus::Completed))
+            .unwrap();
+
+        let database = svc.profile().data_dir.join("gigaam.sqlite3");
+        {
+            let connection = rusqlite::Connection::open(&database).unwrap();
+            connection
+                .busy_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            connection
+                .execute_batch(&format!(
+                    "CREATE TRIGGER fail_delete BEFORE DELETE ON transcriptions WHEN old.id = '{id}' BEGIN SELECT RAISE(ABORT, 'forced delete failure'); END;"
+                ))
+                .unwrap();
+        }
+
+        let error = svc.delete_history(id).unwrap_err();
+        assert!(
+            error.message.contains("forced delete failure"),
+            "{}",
+            error.message
+        );
+        assert!(
+            directory.join("microphone.wav").exists(),
+            "archived audio must survive a rejected database delete"
+        );
+        assert!(
+            svc.lock_store().unwrap().get(id).unwrap().is_some(),
+            "the row must still exist after a rejected delete"
+        );
+
+        {
+            let connection = rusqlite::Connection::open(&database).unwrap();
+            connection
+                .busy_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            connection.execute_batch("DROP TRIGGER fail_delete;").unwrap();
+        }
+        svc.delete_history(id).unwrap();
+        assert!(!directory.exists(), "cleanup runs after the row is deleted");
+        assert!(svc.lock_store().unwrap().get(id).unwrap().is_none());
+        drop(svc);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

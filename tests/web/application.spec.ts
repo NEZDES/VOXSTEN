@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
 
+import { openLibraryTree } from './reforged/legacy-ui';
+
 test('IndexedDB v1 upgrade preserves existing recording identity and metadata', async ({ page }) => {
 	await page.goto('/capture-harness.html');
 	await page.evaluate(async () => {
@@ -48,15 +50,22 @@ test('manual order persists through search and reload', async ({ page }) => {
 		await putBrowserRecording({ id: 'order-b', name: 'Beta', created_ms: 2, duration_seconds: 1 });
 	});
 	await page.reload();
+	await openLibraryTree(page);
 	await expect(page.getByTestId('recording-item').first()).toContainText('Alpha');
-	const rows = page.getByRole('treeitem');
-	await rows.filter({ hasText: 'Alpha' }).dragTo(rows.filter({ hasText: 'Beta' }), { targetPosition: { x: 20, y: 30 } });
+	const alpha = await page.locator('[data-tree-id="order-a"]').boundingBox();
+	const beta = await page.locator('[data-tree-id="order-b"]').boundingBox();
+	if (!alpha || !beta) throw new Error('Both recordings must be visible to reorder');
+	await page.mouse.move(alpha.x + alpha.width / 2, alpha.y + alpha.height / 2);
+	await page.mouse.down();
+	await page.mouse.move(beta.x + beta.width / 2, beta.y + beta.height * 0.9, { steps: 8 });
+	await page.mouse.up();
 	await expect(page.getByTestId('recording-item').first()).toContainText('Beta');
 	await page.locator('.search input').fill('Alpha');
 	await expect(page.getByTestId('recording-item')).toHaveCount(1);
 	await page.locator('.search input').fill('');
 	await expect(page.getByTestId('recording-item').first()).toContainText('Beta');
 	await page.reload();
+	await openLibraryTree(page);
 	await expect(page.getByTestId('recording-item').first()).toContainText('Beta');
 });
 
@@ -217,11 +226,11 @@ test('browser file import does not require native model or Desktop dialog', asyn
 	const errors: string[] = [];
 	page.on('pageerror', (error) => errors.push(error.message));
 	const chooser = page.waitForEvent('filechooser');
-	await page.getByRole('button', { name: 'Открыть', exact: true }).click();
-	await (await chooser).setFiles({ name: 'imported.wav', mimeType: 'audio/wav', buffer: Buffer.from([82, 73, 70, 70, 0, 0, 0, 0]) });
-	await expect(page.getByTestId('recording-item')).toContainText('imported.wav');
+	await page.getByRole('region', { name: 'Запись и импорт' }).getByRole('button', { name: 'Открыть файл', exact: true }).click();
+	await (await chooser).setFiles('tests/fixtures/russian-clean.wav');
+	await expect(page.getByTestId('recording-item')).toContainText('russian-clean.wav');
 	await page.reload();
-	await expect(page.getByTestId('recording-item')).toContainText('imported.wav');
+	await expect(page.getByTestId('recording-item')).toContainText('russian-clean.wav');
 	expect(errors).toEqual([]);
 });
 
@@ -232,7 +241,7 @@ test('disabled theme localStorage does not block browser initialization', async 
 	});
 	await page.goto('/');
 	await expect(page.getByTestId('web-mode-banner')).toBeVisible();
-	await expect(page.getByRole('button', { name: 'Открыть', exact: true })).toBeEnabled();
+	await expect(page.getByRole('region', { name: 'Запись и импорт' }).getByRole('button', { name: 'Открыть файл', exact: true })).toBeEnabled();
 });
 
 test('recording rename updates metadata and logical journal together', async ({ page }) => {
@@ -303,15 +312,21 @@ test('main web application records, reloads and exports local audio without Taur
 	await page.getByRole('button', { name: 'Записать', exact: true }).click();
 	await context.setOffline(true);
 	await page.getByRole('button', { name: '● Запись', exact: true }).click();
-	await expect(page.getByRole('button', { name: '■ Стоп', exact: true })).toBeEnabled();
-	await page.getByRole('button', { name: 'Пауза', exact: false }).click();
-	await expect(page.getByRole('button', { name: 'Пауза', exact: false })).toHaveAttribute('aria-pressed', 'true');
-	await page.getByRole('button', { name: 'Пауза', exact: false }).click();
+	const stop = page.getByRole('button', { name: 'Остановить запись', exact: true });
+	const pause = page.getByRole('button', { name: 'Приостановить запись', exact: true });
+	const resume = page.getByRole('button', { name: 'Продолжить запись', exact: true });
+	await expect(stop).toBeEnabled();
+	await pause.click();
+	await expect(resume).toBeEnabled();
+	await resume.click();
+	await expect(pause).toBeEnabled();
 	await page.waitForTimeout(1500);
-	await page.getByRole('button', { name: '■ Стоп', exact: true }).click();
+	await stop.click();
+	await expect(page.locator('#workstation-capture')).toBeHidden();
 	await expect(page.getByTestId('recording-item').first()).toBeVisible();
 	await context.setOffline(false);
 	await page.reload();
+	await openLibraryTree(page);
 	await expect(page.getByTestId('recording-item').first()).toBeVisible();
 	await page.getByTestId('recording-item').first().click();
 	await expect(page.locator('audio')).toHaveAttribute('src', /^blob:/);
@@ -320,20 +335,38 @@ test('main web application records, reloads and exports local audio without Taur
 	const download = page.waitForEvent('download');
 	await page.getByRole('button', { name: /Скачать аудио/ }).click();
 	expect((await download).suggestedFilename()).toMatch(/\.(ogg|webm|wav|flac|mp3)$/);
+	const moveRecordingInto = async (name: string) => {
+		const folder = page.getByRole('treeitem').filter({ has: page.getByRole('button', { name: `📁 ${name}`, exact: true }) });
+		const row = page.getByRole('treeitem').filter({ has: page.getByTestId('recording-item') });
+		const source = await row.boundingBox();
+		const target = await folder.boundingBox();
+		if (!source || !target) throw new Error(`Recording and ${name} must be visible`);
+		await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
+		await page.mouse.down();
+		await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 8 });
+		await page.mouse.up();
+		const folderId = await folder.getAttribute('data-tree-id');
+		await expect.poll(() => page.evaluate(async () => {
+			const storage = '/src/lib/browser-storage.ts';
+			const { loadBrowserOrganization } = await import(storage) as typeof import('../../src/lib/browser-storage');
+			return (await loadBrowserOrganization()).find((node) => node.kind === 'recording')?.parent_id;
+		})).toBe(folderId);
+	};
 	await page.getByRole('button', { name: 'Создать папку' }).click();
 	await page.getByRole('textbox', { name: 'Название папки' }).fill('Archive');
 	await page.getByRole('button', { name: 'Создать', exact: true }).click();
 	await expect(page.getByRole('button', { name: '📁 Archive', exact: true })).toBeVisible();
-	await page.getByTestId('recording-item').dragTo(page.getByRole('button', { name: '📁 Archive', exact: true }));
+	await moveRecordingInto('Archive');
 	await expect(page.getByTestId('recording-item')).toHaveCount(1);
 	await page.reload();
+	await openLibraryTree(page);
 	await page.getByRole('button', { name: 'Expand folder' }).click();
 	await expect(page.getByTestId('recording-item')).toHaveCount(1);
 	await page.getByRole('button', { name: '📁 Archive', exact: true }).click();
 	await page.getByRole('button', { name: 'Создать папку' }).click();
 	await page.getByRole('textbox', { name: 'Название папки' }).fill('Nested');
 	await page.getByRole('button', { name: 'Создать', exact: true }).click();
-	await page.getByTestId('recording-item').dragTo(page.getByRole('button', { name: '📁 Nested', exact: true }));
+	await moveRecordingInto('Nested');
 	await expect(page.getByTestId('recording-item')).toHaveCount(1);
 	await page.getByRole('button', { name: '📁 Nested', exact: true }).dblclick();
 	await page.getByRole('textbox', { name: 'Folder name' }).fill('Renamed');
@@ -343,12 +376,14 @@ test('main web application records, reloads and exports local audio without Taur
 	await page.getByRole('dialog').getByRole('button', { name: 'Удалить', exact: true }).click();
 	await expect(page.getByTestId('recording-item')).toHaveCount(1);
 	const integrity = await page.evaluate(async () => {
-		const { listBrowserMetadata, readOpfsArchive } = await import('/src/lib/browser-storage.ts');
+		const storage = '/src/lib/browser-storage.ts';
+		const { listBrowserMetadata, readOpfsArchive, getSessionState } = await import(storage) as typeof import('../../src/lib/browser-storage');
 		const archives = (await listBrowserMetadata()).filter((entry) => String(entry.key).startsWith('archive:'));
-		return Promise.all(archives.map(async (entry) => ({ bytes: (await readOpfsArchive(String(entry.path))).size, hash: entry.content_hash, blocks: entry.block_count })));
+		return Promise.all(archives.map(async (entry) => ({ bytes: (await readOpfsArchive(String(entry.path))).size, hash: entry.content_hash, blocks: entry.block_count, state: (await getSessionState(String(entry.session_id)))?.recording })));
 	});
 	expect(integrity.length).toBeGreaterThan(0);
 	for (const archive of integrity) {
+		expect(archive.state, JSON.stringify(archive)).toBe('completed');
 		expect(archive.bytes).toBeGreaterThan(0);
 		expect(archive.hash).toMatch(/^[a-f0-9]{64}$/);
 		expect(Number(archive.blocks)).toBeGreaterThan(0);
@@ -372,6 +407,7 @@ test('main web application records, reloads and exports local audio without Taur
 	await rename.press('Enter');
 	await expect(page.getByTestId('recording-item')).toContainText('Renamed recording');
 	await page.reload();
+	await openLibraryTree(page);
 	await page.getByRole('button', { name: 'Expand folder' }).click();
 	await expect(page.getByTestId('recording-item')).toContainText('Renamed recording');
 	expect(pageErrors).toEqual([]);

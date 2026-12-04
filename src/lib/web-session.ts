@@ -3,6 +3,7 @@ import { BrowserCaptureSource, IndexedDbTranscriptRepository, OpfsArchiveWriter 
 import { putSessionState } from './browser-storage';
 import { RemoteEngine } from './remote-engine';
 import { LiveAsr } from './live-asr';
+import { createRecorderFailure, type RecorderFailure, type RecorderFailureKind } from './recorder-failure';
 
 export type WebSessionOptions = {
 	liveAsr?: boolean;
@@ -24,6 +25,7 @@ export class WebSession {
 	private unsubscribe?: () => void;
 	private pending: Promise<void> = Promise.resolve();
 	private archiveError?: unknown;
+	private sessionFailure?: RecorderFailure;
 	private queuedBytes = 0;
 	private queuedBlocks = 0;
 	private liveAsr?: LiveAsr;
@@ -41,6 +43,7 @@ export class WebSession {
 		}
 		this.capture.onError((error) => {
 			this.archiveError = error;
+			this.recordFailure('capture', error);
 			this.state = { ...this.state, recording: 'failed' };
 			void putSessionState(this.sessionId, this.state).catch(() => {});
 		});
@@ -72,6 +75,7 @@ export class WebSession {
 			const bytes = event.payload?.byteLength ?? 0;
 			if (this.queuedBytes + bytes > 16 * 1024 * 1024 || this.queuedBlocks >= 256) {
 				this.archiveError = new Error('Local archive backlog exceeded 16 MiB; capture stopped');
+				this.recordFailure('archive', this.archiveError);
 				this.state = { ...this.state, recording: 'failed' };
 				void this.capture.stop().catch(() => {});
 				return;
@@ -85,6 +89,7 @@ export class WebSession {
 		} catch (error) {
 			try { await this.capture.stop(); await this.pending; }
 			finally { this.unsubscribe?.(); this.releaseRecordingLock?.(); }
+			this.recordFailure('start', error);
 			this.state = { ...this.state, recording: 'failed' };
 			await putSessionState(this.sessionId, this.state).catch(() => {});
 			throw error;
@@ -97,6 +102,7 @@ export class WebSession {
 			await this.archive.append(event);
 		} catch (error) {
 			this.archiveError = error;
+			this.recordFailure('archive', error);
 			this.state = { ...this.state, recording: 'failed' };
 			void this.capture.stop().catch(() => {});
 			throw error;
@@ -127,6 +133,7 @@ export class WebSession {
 		this.state = { ...this.state, recording: 'completed' };
 		await putSessionState(this.sessionId, this.state);
 		} catch (error) {
+			this.recordFailure('stop', error);
 			this.state = { ...this.state, recording: 'failed' };
 			await putSessionState(this.sessionId, this.state).catch(() => {});
 			throw error;
@@ -134,4 +141,10 @@ export class WebSession {
 	}
 
 	status(): SessionState { return this.state; }
+	/** Latest structured recorder failure; survives status changes and auto-stop. */
+	failure(): RecorderFailure | undefined { return this.sessionFailure; }
+	private recordFailure(kind: RecorderFailureKind, error: unknown): void {
+		// First failure is the root cause; later cleanup errors must not mask it.
+		if (!this.sessionFailure) this.sessionFailure = createRecorderFailure(kind, error);
+	}
 }

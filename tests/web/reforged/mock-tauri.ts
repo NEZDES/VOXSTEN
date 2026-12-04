@@ -320,6 +320,32 @@ export async function installReforgedMock(page: Page, options: MockOptions = {})
 			let nextCallback = 1;
 			let nextEvent = 1;
 
+			// Controllable native-capture scenario for end-to-end recorder failure
+			// regressions. The UI still reaches it only through Tauri IPC; tests
+			// drive the mock's public controller to model real backend transitions
+			// (healthy -> capture failure -> auto-stop -> settled status).
+			const live = {
+				started: false,
+				stopping: false,
+				paused: false,
+				failure: null as string | null,
+				stopCalls: 0,
+				startedMs: 0,
+				// Model status is polled independently of the recorder; tests force
+				// it to fail or hang to prove it cannot starve finalization.
+				modelStatusMode: 'ok' as 'ok' | 'fail' | 'hang'
+			};
+			w.__reforged_live = {
+				/** Simulate a native capture failure on the next live_status poll. */
+				fail(message: string): void { live.failure = message; },
+				/** Mark the native auto-stop as finished (live_finalizing false). */
+				settle(): void { live.stopping = false; },
+				/** Make the next and following model_status polls fail or hang. */
+				modelStatus(mode: 'ok' | 'fail' | 'hang'): void { live.modelStatusMode = mode; },
+				snapshot(): any { return { ...live }; },
+				reset(): void { live.started = false; live.stopping = false; live.failure = null; live.stopCalls = 0; live.startedMs = 0; live.modelStatusMode = 'ok'; }
+			};
+
 			const internals = {
 				metadata: {
 					currentWindow: { label: 'main' },
@@ -412,6 +438,7 @@ export async function installReforgedMock(page: Page, options: MockOptions = {})
 						case 'load_organization':
 							return [];
 						case 'save_export':
+						case 'export_session_audio':
 						case 'save_summary_export':
 						case 'copy_to_clipboard':
 						case 'rename_speaker':
@@ -430,10 +457,6 @@ export async function installReforgedMock(page: Page, options: MockOptions = {})
 						case 'start_transcription':
 						case 'retry_transcription':
 						case 'cancel_transcription':
-						case 'start_live':
-						case 'pause_live':
-						case 'resume_live':
-						case 'stop_live':
 						case 'google_drive_connect':
 						case 'google_drive_disconnect':
 						case 'google_drive_prepare_folder':
@@ -472,11 +495,47 @@ export async function installReforgedMock(page: Page, options: MockOptions = {})
 							return null;
 						}
 						case 'model_status':
+							if (live.modelStatusMode === 'fail') throw new Error('model status unavailable');
+							if (live.modelStatusMode === 'hang') return new Promise(() => {});
 							return { installed: true, downloading: false, downloaded_bytes: 640_000_000, total_bytes: 640_000_000, error: null };
-						case 'live_finalizing':
-							return false;
-						case 'live_status':
+						case 'start_live': {
+							live.started = true;
+							live.stopping = false;
+							live.paused = false;
+							live.failure = null;
+							live.startedMs = Date.now();
+							return { started_ms: live.startedMs };
+						}
+						case 'pause_live':
+							live.paused = true;
 							return null;
+						case 'resume_live':
+							live.paused = false;
+							return null;
+						case 'stop_live':
+							live.stopCalls += 1;
+							live.stopping = true;
+							live.failure = null;
+							return null;
+						case 'live_finalizing':
+							return live.stopping;
+						case 'live_status': {
+							if (!live.started && !live.stopping) return null;
+							const failure = live.failure;
+							// The native backend keeps the recorder alive until it
+							// acknowledges the stop; the UI must preserve the failure
+							// across these status changes on its own.
+							return {
+								recording: live.started && !live.stopping,
+								microphone_level: 0.25,
+								system_level: 0.1,
+								model_ready: true,
+								paused: live.paused,
+								error: failure ?? undefined,
+								microphone_capture_state: failure ? 'failed' : 'active',
+								system_capture_state: 'active'
+							};
+						}
 						case 'list_asr_models':
 							return asrCatalog();
 						case 'load_asr_comparison':
@@ -485,6 +544,26 @@ export async function installReforgedMock(page: Page, options: MockOptions = {})
 							return comparisonReport(String(args.id));
 						case 'gpu_status':
 							return gpuStatus();
+						case 'runtime_telemetry':
+							return {
+								sampled_at_ms: Date.now(),
+								cpu_utilization_percent: 18.4,
+								process_ram_mb: 742,
+								gpu_utilization_percent: 37,
+								gpu_vram_used_mb: 1024,
+								gpu_vram_total_mb: 12288,
+								gpu_device: locale() === 'ru' ? 'GPU · демо' : 'Demo GPU',
+								selected_mode: 'auto',
+								selected_model: 'v3_e2e_ctc.int8',
+								active_model: null,
+								execution_provider: 'CUDAExecutionProvider',
+								execution_backend: 'onnx',
+								execution_device: locale() === 'ru' ? 'GPU · демо' : 'Demo GPU',
+								hybrid_execution: false,
+								vad_provider: 'CPUExecutionProvider',
+								fallback_reason: null,
+								execution_state: 'idle'
+							};
 						case 'get_device_config':
 							return gpuStatus().config;
 						case 'set_device_config':
@@ -533,7 +612,7 @@ export async function installReforgedMock(page: Page, options: MockOptions = {})
 						case 'record_shortcut_set':
 							return { enabled: Boolean(args.enabled), accelerator: args.accelerator ?? null };
 						case 'list_capture_apps':
-							return [];
+							return [{ pid: 421, started: 77, exe: 'C:/Fixture/meeting.exe', name: 'Meeting (preview fixture)', window_title: 'Synthetic capture source', has_window: true, audio_active: true, is_system: false }];
 						case 'list_microphones':
 							return ['Microphone (USB Audio)', 'Default microphone'];
 						case 'legacy_import_status':

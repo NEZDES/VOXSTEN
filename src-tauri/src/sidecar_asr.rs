@@ -4,7 +4,7 @@ use std::{
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
-    sync::{mpsc, Arc, Mutex, OnceLock},
+    sync::{atomic::AtomicU64, atomic::Ordering, mpsc, Arc, Mutex, OnceLock},
     thread,
     time::{Duration, Instant},
 };
@@ -26,14 +26,28 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const WORKER_PY: &str = r#"import argparse
 import os
-import sys
 import time
 import json
-from pathlib import Path
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = None
+
+# STATE_LOCK guards LOADED and FLAGS and is only ever held for short in-memory
+# critical sections -- never across a model load, an inference or any socket
+# write. INFER_LOCK serializes load+recognize so a model can never be mutated
+# while it is in use and only one inference touches the ONNX session at a time.
+STATE_LOCK = threading.Lock()
+INFER_LOCK = threading.Lock()
+
 LOADED = {"key": None, "model": None, "provider": None}
+FLAGS = {"busy": False, "pending_unload": False, "shutting_down": False}
+
+
+def clear_loaded_locked():
+    LOADED["key"] = None
+    LOADED["model"] = None
+    LOADED["provider"] = None
 
 
 def pick_providers(mode: str, preferred: str, cuda_dir: str):
@@ -70,11 +84,12 @@ def load_onnx_asr_model(model_name: str, quant: str, model_dir: str, mode: str, 
     import onnx_asr
     providers, avail = pick_providers(mode, preferred, cuda_dir)
     key = (model_name, quant or "", model_dir or "", tuple(providers))
-    if LOADED["key"] == key and LOADED["model"] is not None:
-        return LOADED["model"], LOADED["provider"], 0
-
-    LOADED["model"] = None
-    LOADED["key"] = None
+    with STATE_LOCK:
+        if LOADED["key"] == key and LOADED["model"] is not None:
+            return LOADED["model"], LOADED["provider"], 0
+        # Drop the old session before loading the new one (caller holds
+        # INFER_LOCK, so nothing is using it).
+        clear_loaded_locked()
     t0 = time.perf_counter()
     kwargs = {"providers": providers}
     if quant:
@@ -124,9 +139,10 @@ def load_onnx_asr_model(model_name: str, quant: str, model_dir: str, mode: str, 
     except Exception:
         pass
 
-    LOADED["key"] = key
-    LOADED["model"] = model
-    LOADED["provider"] = active_provider
+    with STATE_LOCK:
+        LOADED["key"] = key
+        LOADED["model"] = model
+        LOADED["provider"] = active_provider
     return model, active_provider, load_ms
 
 
@@ -152,11 +168,19 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/health":
             import onnxruntime as ort
-            self._send_json(200, {
-                "ok": True,
-                "providers": ort.get_available_providers(),
-                "loaded_provider": LOADED["provider"],
-            })
+            providers = ort.get_available_providers()
+            with STATE_LOCK:
+                payload = {
+                    "ok": True,
+                    "providers": providers,
+                    "loaded_provider": LOADED["provider"],
+                    "loaded": LOADED["model"] is not None,
+                    "busy": FLAGS["busy"],
+                    "shutting_down": FLAGS["shutting_down"],
+                }
+            # Never takes INFER_LOCK: /health must answer while a slow
+            # recognize is running.
+            self._send_json(200, payload)
             return
         self._send_json(404, {"error": "not found"})
 
@@ -173,52 +197,88 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if self.path == "/unload":
-            LOADED["model"] = None
-            LOADED["key"] = None
-            LOADED["provider"] = None
-            self._send_json(200, {"unloaded": True})
+            if INFER_LOCK.acquire(blocking=False):
+                try:
+                    with STATE_LOCK:
+                        clear_loaded_locked()
+                        FLAGS["pending_unload"] = False
+                    payload = {"unloaded": True}
+                finally:
+                    INFER_LOCK.release()
+            else:
+                # Inference owns the model: never yank it out from under a
+                # running recognize. Drop it as soon as that request finishes.
+                with STATE_LOCK:
+                    FLAGS["pending_unload"] = True
+                payload = {"unloaded": False, "deferred": True, "busy": True}
+            self._send_json(200, payload)
             return
 
         if self.path == "/shutdown":
-            LOADED["model"] = None
+            with STATE_LOCK:
+                FLAGS["shutting_down"] = True
             self._send_json(200, {"shutting_down": True})
+            try:
+                self.wfile.flush()
+            except Exception:
+                pass
+            # Give an in-flight inference up to 2s to finish instead of
+            # tearing the interpreter down mid-recognize. The parent kills the
+            # process if it is still busy after that.
+            INFER_LOCK.acquire(timeout=2.0)
             os._exit(0)
 
         if self.path == "/transcribe":
+            # Queue behind a running inference in this (per-connection) thread
+            # so /health and /unload stay answerable.
+            INFER_LOCK.acquire()
             try:
-                model_name = req["model_name"]
-                quant = req.get("quantization") or ""
-                model_dir = req.get("model_dir") or ""
-                audio_path = req["audio_path"]
-                mode = req.get("device_mode") or "auto"
-                preferred = req.get("preferred_gpu") or "auto"
-                cuda_dir = req.get("cuda_dir") or ""
+                with STATE_LOCK:
+                    if FLAGS["shutting_down"]:
+                        self._send_json(503, {"error": "sidecar is shutting down"})
+                        return
+                    FLAGS["busy"] = True
+                try:
+                    model_name = req["model_name"]
+                    quant = req.get("quantization") or ""
+                    model_dir = req.get("model_dir") or ""
+                    audio_path = req["audio_path"]
+                    mode = req.get("device_mode") or "auto"
+                    preferred = req.get("preferred_gpu") or "auto"
+                    cuda_dir = req.get("cuda_dir") or ""
 
-                model, active_provider, load_ms = load_onnx_asr_model(
-                    model_name, quant, model_dir, mode, preferred, cuda_dir
-                )
-                t0 = time.perf_counter()
-                res = model.recognize(audio_path)
-                proc_ms = int((time.perf_counter() - t0) * 1000)
+                    model, active_provider, load_ms = load_onnx_asr_model(
+                        model_name, quant, model_dir, mode, preferred, cuda_dir
+                    )
+                    t0 = time.perf_counter()
+                    res = model.recognize(audio_path)
+                    proc_ms = int((time.perf_counter() - t0) * 1000)
 
-                text = ""
-                if isinstance(res, str):
-                    text = res
-                elif isinstance(res, dict):
-                    text = res.get("text", "")
-                elif hasattr(res, "text"):
-                    text = getattr(res, "text", "") or ""
-                else:
-                    text = str(res)
+                    text = ""
+                    if isinstance(res, str):
+                        text = res
+                    elif isinstance(res, dict):
+                        text = res.get("text", "")
+                    elif hasattr(res, "text"):
+                        text = getattr(res, "text", "") or ""
+                    else:
+                        text = str(res)
 
-                self._send_json(200, {
-                    "text": text.strip(),
-                    "provider": active_provider,
-                    "cold_load_ms": load_ms,
-                    "process_ms": proc_ms,
-                })
-            except Exception as exc:
-                self._send_json(500, {"error": str(exc)})
+                    self._send_json(200, {
+                        "text": text.strip(),
+                        "provider": active_provider,
+                        "cold_load_ms": load_ms,
+                        "process_ms": proc_ms,
+                    })
+                except Exception as exc:
+                    self._send_json(500, {"error": str(exc)})
+            finally:
+                with STATE_LOCK:
+                    FLAGS["busy"] = False
+                    if FLAGS["pending_unload"]:
+                        FLAGS["pending_unload"] = False
+                        clear_loaded_locked()
+                INFER_LOCK.release()
             return
 
         self._send_json(404, {"error": "not found"})
@@ -231,7 +291,10 @@ def main():
     parser.add_argument("--token", required=True)
     args = parser.parse_args()
     TOKEN = args.token
-    server = HTTPServer(("127.0.0.1", args.port), Handler)
+    # ThreadingHTTPServer: one thread per connection, so /health, /unload and
+    # /shutdown stay answerable while /transcribe is blocked inside recognize.
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    server.daemon_threads = True
     port = server.server_address[1]
     print(f"READY {port}", flush=True)
     server.serve_forever()
@@ -264,12 +327,20 @@ struct RunningSidecar {
     child: Child,
     port: u16,
     token: String,
+    /// Monotonic id of this worker instance. Cancellation of a stale request
+    /// must never kill a worker started after it.
+    generation: u64,
     /// Ring buffer of the last stderr lines, drained continuously so the child
     /// never blocks on a full pipe; included in error messages.
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
 }
 
 static SIDECAR_PROC: OnceLock<Mutex<Option<RunningSidecar>>> = OnceLock::new();
+/// Bumped for every successfully started worker.
+static SIDECAR_GENERATION: AtomicU64 = AtomicU64::new(0);
+/// Serializes the slow start path (spawn + READY + first /health) and install,
+/// so the process mutex is never held across that I/O.
+static SIDECAR_START: OnceLock<Mutex<()>> = OnceLock::new();
 
 const STDERR_TAIL_LINES: usize = 120;
 
@@ -329,6 +400,79 @@ fn stderr_suffix(tail: &str) -> String {
     } else {
         format!("; stderr:\n{tail}")
     }
+}
+
+fn sidecar_lock() -> &'static Mutex<Option<RunningSidecar>> {
+    SIDECAR_PROC.get_or_init(|| Mutex::new(None))
+}
+
+/// Serializes the slow start path so two callers cannot spawn two workers, and
+/// so the process mutex is never held across spawn/READY/health I/O.
+fn sidecar_start_guard() -> &'static Mutex<()> {
+    SIDECAR_START.get_or_init(|| Mutex::new(()))
+}
+
+/// `(port, token, generation)` of the tracked worker. The lock is held only for
+/// this in-memory clone.
+fn sidecar_handle() -> Option<(u16, String, u64)> {
+    let guard = sidecar_lock().lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .as_ref()
+        .map(|proc| (proc.port, proc.token.clone(), proc.generation))
+}
+
+/// Take the tracked worker out of the slot. With `Some(generation)` the worker
+/// is removed only when it is still that exact instance, so a stale cancelled
+/// request can never kill a worker started after it.
+fn take_process(generation: Option<u64>) -> Option<RunningSidecar> {
+    let mut guard = sidecar_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let matches = match guard.as_ref() {
+        Some(proc) => generation.is_none_or(|expected| proc.generation == expected),
+        None => false,
+    };
+    if matches {
+        guard.take()
+    } else {
+        None
+    }
+}
+
+fn stderr_tail_snapshot() -> String {
+    let guard = sidecar_lock().lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .as_ref()
+        .map(|proc| tail_text(&proc.stderr_tail, 40))
+        .unwrap_or_default()
+}
+
+fn stop_child(proc: &mut RunningSidecar) {
+    let _ = proc.child.kill();
+    let _ = proc.child.wait();
+}
+
+/// Reuse the tracked worker only if its process is alive AND it answers a ready
+/// `/health`. The health request runs outside the process mutex.
+fn healthy_existing(timeout: Duration) -> Option<(u16, String, u64)> {
+    let mut handle: Option<(u16, String, u64)> = None;
+    let mut dead = false;
+    {
+        let mut guard = sidecar_lock().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(proc) = guard.as_mut() {
+            match proc.child.try_wait() {
+                // Dead or unqueryable: drop it, then let the caller restart.
+                Ok(None) => handle = Some((proc.port, proc.token.clone(), proc.generation)),
+                _ => dead = true,
+            }
+        }
+        if dead {
+            guard.take();
+        }
+    }
+    let (port, token, generation) = handle?;
+    query_health(port, &token, timeout)
+        .ok()
+        .filter(HealthResponse::is_ready)
+        .map(|_| (port, token, generation))
 }
 
 /// Last `limit` characters of a process' combined stdout+stderr, for error
@@ -530,53 +674,61 @@ pub fn sidecar_status(app_data_dir: &Path) -> SidecarStatus {
     let dir = sidecar_dir(app_data_dir);
     let py = venv_python(&dir);
     let installed = is_sidecar_installed(app_data_dir);
-    let lock = SIDECAR_PROC.get_or_init(|| Mutex::new(None));
-    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let mut running = false;
     let mut providers = Vec::new();
     let mut error = None;
 
-    if let Some(proc) = guard.as_mut() {
-        match proc.child.try_wait() {
-            Ok(None) => {
-                // A live process is NOT a working sidecar: require a passing
-                // authenticated /health before reporting running=true.
-                match query_health(proc.port, &proc.token, Duration::from_secs(3)) {
-                    Ok(resp) if resp.is_ready() => {
-                        running = true;
-                        providers = resp.providers;
-                    }
-                    Ok(resp) => {
-                        let tail = tail_text(&proc.stderr_tail, 40);
-                        error = Some(format!(
-                            "sidecar не прошёл health-проверку: ok={}, providers={:?}{}",
-                            resp.ok,
-                            resp.providers,
-                            stderr_suffix(&tail)
-                        ));
-                    }
-                    Err(err) => {
-                        let tail = tail_text(&proc.stderr_tail, 40);
-                        error = Some(format!(
-                            "sidecar не отвечает на /health: {err}{}",
-                            stderr_suffix(&tail)
-                        ));
-                    }
+    // Liveness probing (try_wait) is a non-blocking syscall, so it may happen
+    // under the lock; the /health request runs outside it. Status must never
+    // block a start or a transcribe for seconds.
+    let mut live: Option<(u16, String)> = None;
+    {
+        let mut guard = sidecar_lock().lock().unwrap_or_else(|e| e.into_inner());
+        match guard.as_mut() {
+            Some(proc) => match proc.child.try_wait() {
+                Ok(None) => live = Some((proc.port, proc.token.clone())),
+                Ok(Some(status)) => {
+                    let tail = tail_text(&proc.stderr_tail, 40);
+                    *guard = None;
+                    error = Some(format!(
+                        "sidecar процесс завершился ({status}){}",
+                        stderr_suffix(&tail)
+                    ));
                 }
+                Err(err) => {
+                    let tail = tail_text(&proc.stderr_tail, 40);
+                    *guard = None;
+                    error = Some(format!(
+                        "не удалось опросить процесс sidecar: {err}{}",
+                        stderr_suffix(&tail)
+                    ));
+                }
+            },
+            None => {}
+        }
+    }
+
+    if let Some((port, token)) = live {
+        // A live process is NOT a working sidecar: require a passing
+        // authenticated /health before reporting running=true.
+        match query_health(port, &token, Duration::from_secs(3)) {
+            Ok(resp) if resp.is_ready() => {
+                running = true;
+                providers = resp.providers;
             }
-            Ok(Some(status)) => {
-                let tail = tail_text(&proc.stderr_tail, 40);
-                *guard = None;
+            Ok(resp) => {
+                let tail = stderr_tail_snapshot();
                 error = Some(format!(
-                    "sidecar процесс завершился ({status}){}",
+                    "sidecar не прошёл health-проверку: ok={}, providers={:?}{}",
+                    resp.ok,
+                    resp.providers,
                     stderr_suffix(&tail)
                 ));
             }
             Err(err) => {
-                let tail = tail_text(&proc.stderr_tail, 40);
-                *guard = None;
+                let tail = stderr_tail_snapshot();
                 error = Some(format!(
-                    "не удалось опросить процесс sidecar: {err}{}",
+                    "sidecar не отвечает на /health: {err}{}",
                     stderr_suffix(&tail)
                 ));
             }
@@ -660,32 +812,34 @@ where
     Ok(sidecar_status(app_data_dir))
 }
 
-fn ensure_running(app_data_dir: &Path) -> Result<(u16, String)> {
+fn ensure_running(app_data_dir: &Path) -> Result<(u16, String, u64)> {
     let dir = sidecar_dir(app_data_dir);
     if !is_sidecar_installed(app_data_dir) {
-        bail!("Sidecar onnx-asr не установлен. Установите его в Настройках → Модели и GPU.");
+        bail!("Sidecar onnx-asr не установлен. Установите его в Настройки → Модели и GPU.");
     }
     let worker_script = dir.join("sidecar_worker.py");
     fs::write(&worker_script, WORKER_PY)?;
 
-    let lock = SIDECAR_PROC.get_or_init(|| Mutex::new(None));
-    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    // Fast path: live worker that answers /health. Neither the process mutex
+    // nor the start guard is held across that request.
+    if let Some(handle) = healthy_existing(Duration::from_secs(5)) {
+        return Ok(handle);
+    }
 
-    // Reuse the running worker ONLY if it answers a healthy /health. A live
-    // process that fails health is torn down and restarted below.
-    if let Some(proc) = guard.as_mut() {
-        let alive = matches!(proc.child.try_wait(), Ok(None));
-        if alive
-            && query_health(proc.port, &proc.token, Duration::from_secs(5))
-                .map(|resp| resp.is_ready())
-                .unwrap_or(false)
-        {
-            return Ok((proc.port, proc.token.clone()));
-        }
-        if let Some(mut stale) = guard.take() {
-            let _ = stale.child.kill();
-            let _ = stale.child.wait();
-        }
+    // The slow path (spawn + READY + first health) is serialized on its own
+    // guard so two callers cannot spawn two workers, while SIDECAR_PROC stays
+    // free for status/unload/cancel.
+    let start_guard = sidecar_start_guard();
+    let _starting = start_guard.lock().unwrap_or_else(|e| e.into_inner());
+
+    // Another caller may have started a healthy worker while we waited.
+    if let Some(handle) = healthy_existing(Duration::from_secs(5)) {
+        return Ok(handle);
+    }
+
+    // Retire any stale/unhealthy worker outside the process mutex.
+    if let Some(mut stale) = take_process(None) {
+        stop_child(&mut stale);
     }
 
     let py = venv_python(&dir);
@@ -780,15 +934,20 @@ fn ensure_running(app_data_dir: &Path) -> Result<(u16, String)> {
     };
 
     // Authenticated /health is the only signal that the worker is truly usable.
-    match query_health(port, &token, Duration::from_secs(60)) {
+    match query_health(port, &token, Duration::from_secs(20)) {
         Ok(resp) if resp.is_ready() => {
-            *guard = Some(RunningSidecar {
-                child,
-                port,
-                token: token.clone(),
-                stderr_tail,
-            });
-            Ok((port, token))
+            let generation = SIDECAR_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+            {
+                let mut guard = sidecar_lock().lock().unwrap_or_else(|e| e.into_inner());
+                *guard = Some(RunningSidecar {
+                    child,
+                    port,
+                    token: token.clone(),
+                    generation,
+                    stderr_tail,
+                });
+            }
+            Ok((port, token, generation))
         }
         Ok(resp) => {
             let tail = tail_text(&stderr_tail, 40);
@@ -822,38 +981,49 @@ fn ensure_running(app_data_dir: &Path) -> Result<(u16, String)> {
 }
 
 pub fn unload_sidecar() {
-    let lock = SIDECAR_PROC.get_or_init(|| Mutex::new(None));
-    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(proc) = guard.as_mut() {
-        if let Ok(client) = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(5))
-            .build()
-        {
-            let _ = client
-                .post(format!("http://127.0.0.1:{}/unload", proc.port))
-                .bearer_auth(&proc.token)
-                .body("{}")
-                .send();
-        }
+    // Snapshot under the lock, then do the HTTP call without it. The worker
+    // itself defers the unload if an inference is in flight, so this can never
+    // yank a busy model away.
+    let Some((port, token, _generation)) = sidecar_handle() else {
+        return;
+    };
+    if let Ok(client) = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+    {
+        let _ = client
+            .post(format!("http://127.0.0.1:{port}/unload"))
+            .bearer_auth(&token)
+            .body("{}")
+            .send();
     }
 }
 
 pub fn shutdown_sidecar() {
-    let lock = SIDECAR_PROC.get_or_init(|| Mutex::new(None));
-    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(mut proc) = guard.take() {
-        if let Ok(client) = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(2))
-            .build()
-        {
-            let _ = client
-                .post(format!("http://127.0.0.1:{}/shutdown", proc.port))
-                .bearer_auth(&proc.token)
-                .body("{}")
-                .send();
-        }
-        let _ = proc.child.kill();
-        let _ = proc.child.wait();
+    // Take the worker out of the slot first so no new request can start
+    // against it, then stop it without holding the process mutex.
+    let Some(mut proc) = take_process(None) else {
+        return;
+    };
+    if let Ok(client) = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+    {
+        let _ = client
+            .post(format!("http://127.0.0.1:{}/shutdown", proc.port))
+            .bearer_auth(&proc.token)
+            .body("{}")
+            .send();
+    }
+    stop_child(&mut proc);
+}
+
+/// Kill the tracked worker if it is still the instance that served a cancelled
+/// request. A stale cancel (older generation) is a no-op, so it can never kill
+/// a worker that was restarted in the meantime.
+fn cancel_running(generation: u64) {
+    if let Some(mut proc) = take_process(Some(generation)) {
+        stop_child(&mut proc);
     }
 }
 
@@ -977,6 +1147,31 @@ fn prepare_audio_for_sidecar(app_data_dir: &Path, audio_path: &Path) -> Result<P
     })
 }
 
+/// Blocking POST to the worker. No whole-request timeout: the caller bounds the
+/// wait with cancellation and a health watchdog, and a killed worker makes this
+/// fail immediately. Only the connect phase is bounded.
+fn post_transcribe(
+    port: u16,
+    token: String,
+    body: serde_json::Value,
+) -> std::result::Result<(u16, String), String> {
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|err| format!("ошибка создания HTTP-клиента sidecar: {err}"))?;
+    let resp = client
+        .post(format!("http://127.0.0.1:{port}/transcribe"))
+        .bearer_auth(&token)
+        .json(&body)
+        .send()
+        .map_err(|err| format!("ошибка запроса к sidecar onnx-asr: {err}"))?;
+    let status = resp.status().as_u16();
+    let text = resp.text().map_err(|err| {
+        format!("sidecar onnx-asr: не удалось прочитать ответ (HTTP {status}): {err}")
+    })?;
+    Ok((status, text))
+}
+
 pub fn transcribe_with_sidecar(
     transcription_id: &str,
     app_data_dir: &Path,
@@ -987,11 +1182,47 @@ pub fn transcribe_with_sidecar(
     audio_duration_s: f64,
     device_config: &DeviceConfig,
 ) -> Result<SidecarTranscribeResult> {
+    transcribe_with_sidecar_cancellable(
+        transcription_id,
+        app_data_dir,
+        model_dir,
+        model_name,
+        quantization,
+        audio_path,
+        audio_duration_s,
+        device_config,
+        &|| Ok(false),
+    )
+}
+
+/// Same as [`transcribe_with_sidecar`], but polls `is_cancelled` while the
+/// blocking POST is in flight.
+///
+/// Cancellation kills the worker process: an onnxruntime `recognize()` that is
+/// already running cannot be interrupted from Python, so killing the process is
+/// the only way to actually stop the inference. The next request restarts it
+/// (cold model load). The kill is generation-checked, so a stale cancelled
+/// request can never kill a worker that was restarted after it.
+///
+/// There is no whole-job timeout: the wait is bounded by cancellation, by the
+/// 5s connect timeout, and by a health watchdog that reports a worker which
+/// stops answering `/health` mid-request.
+pub fn transcribe_with_sidecar_cancellable(
+    transcription_id: &str,
+    app_data_dir: &Path,
+    model_dir: Option<&Path>,
+    model_name: &str,
+    quantization: Option<&str>,
+    audio_path: &Path,
+    audio_duration_s: f64,
+    device_config: &DeviceConfig,
+    is_cancelled: &dyn Fn() -> Result<bool, String>,
+) -> Result<SidecarTranscribeResult> {
     // Prepare mono 16 kHz PCM16 audio (reuse a valid WAV, transcode otherwise).
     // `prepared` lives for the whole request, so the temp file exists until the
     // sidecar answers, then is deleted.
     let prepared = prepare_audio_for_sidecar(app_data_dir, audio_path)?;
-    let (port, token) = ensure_running(app_data_dir)?;
+    let (port, token, generation) = ensure_running(app_data_dir)?;
     let mode_str = match device_config.mode {
         DeviceMode::Auto => "auto",
         DeviceMode::GpuOnly => "gpu_only",
@@ -1013,22 +1244,58 @@ pub fn transcribe_with_sidecar(
         "cuda_dir": cuda_dir.display().to_string(),
     });
 
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(600))
-        .build()?;
-    let resp = client
-        .post(format!("http://127.0.0.1:{port}/transcribe"))
-        .bearer_auth(&token)
-        .json(&body)
-        .send()
-        .context("ошибка запроса к sidecar onnx-asr")?;
+    // The blocking POST runs on its own thread so this thread can keep polling
+    // `is_cancelled` (which is not Send and therefore must stay here).
+    let (tx, rx) = mpsc::channel::<std::result::Result<(u16, String), String>>();
+    {
+        let post_token = token.clone();
+        thread::spawn(move || {
+            let _ = tx.send(post_transcribe(port, post_token, body));
+        });
+    }
 
-    let status = resp.status();
+    let mut health_failures = 0u32;
+    let mut last_health = Instant::now();
+    let (status_code, body_text) = loop {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(Ok(response)) => break response,
+            Ok(Err(err)) => return Err(anyhow!("{err}")),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(anyhow!(
+                    "sidecar onnx-asr: поток запроса завершился без ответа"
+                ));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if is_cancelled().map_err(anyhow::Error::msg)? {
+                    cancel_running(generation);
+                    bail!("transcription cancelled");
+                }
+                if last_health.elapsed() >= Duration::from_secs(10) {
+                    last_health = Instant::now();
+                    if query_health(port, &token, Duration::from_secs(2)).is_ok() {
+                        health_failures = 0;
+                    } else {
+                        health_failures += 1;
+                        if health_failures >= 3 {
+                            let tail = stderr_tail_snapshot();
+                            // A threaded server that ignores /health for ~30s is
+                            // wedged: stop the process so the compute actually
+                            // ends instead of leaving a ghost busy worker.
+                            cancel_running(generation);
+                            bail!(
+                                "sidecar onnx-asr перестал отвечать на /health во время распознавания и был остановлен{}",
+                                stderr_suffix(&tail)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let status = reqwest::StatusCode::from_u16(status_code)
+        .unwrap_or(reqwest::StatusCode::INTERNAL_SERVER_ERROR);
     // Read the raw body before parsing: a non-JSON error body must not mask the
     // real HTTP status behind a generic JSON-decode failure.
-    let body_text = resp
-        .text()
-        .with_context(|| format!("sidecar onnx-asr: не удалось прочитать ответ (HTTP {status})"))?;
     let payload: serde_json::Value = match serde_json::from_str(&body_text) {
         Ok(value) => value,
         Err(parse_error) => {

@@ -88,6 +88,38 @@ export interface SyncProvider {
 	applyChange(change: TranscriptChange): Promise<void>;
 }
 
+/**
+ * Lightweight runtime sample exposed by the desktop `runtime_telemetry`
+ * command. The backend keeps one persistent 2 s sampler and returns its
+ * cached snapshot, so polling this contract never triggers GPU probes.
+ *
+ * `cpu_utilization_percent` is normalized to full system capacity, GPU load
+ * and VRAM are device-wide (not this app's allocation), and process RAM is
+ * reported separately. Any field may be null when the sampler has no honest
+ * value yet; consumers must render n/a instead of inventing numbers.
+ */
+export type RuntimeExecutionState = 'idle' | 'loading' | 'running' | 'last_run' | 'unavailable';
+
+export type RuntimeTelemetry = {
+	sampled_at_ms: number;
+	cpu_utilization_percent: number | null;
+	process_ram_mb: number | null;
+	gpu_utilization_percent: number | null;
+	gpu_vram_used_mb: number | null;
+	gpu_vram_total_mb: number | null;
+	gpu_device: string | null;
+	selected_mode: string;
+	selected_model: string | null;
+	active_model: string | null;
+	execution_provider: string | null;
+	execution_backend: string | null;
+	execution_device: string | null;
+	hybrid_execution: boolean | null;
+	vad_provider: string | null;
+	fallback_reason: string | null;
+	execution_state: RuntimeExecutionState;
+};
+
 export type CapabilityMatrix = {
 	system_audio: 'available' | 'optional' | 'unavailable';
 	offline_queue: boolean;

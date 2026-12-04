@@ -1,0 +1,67 @@
+{
+  "provenance": "Synthetic literals invented for this self-test. No real user data, no Telemost recording, no native ASR run.",
+  "archive_duration_seconds": 12.0,
+  "asr_input_duration_seconds": 12.0,
+  "tolerance_seconds": 0.25,
+  "expected_wer_distance": 3,
+  "expected_wer_reference_units": 6,
+  "expected_cer_distance": 14,
+  "expected_cer_reference_units": 34,
+  "expected_covered_turns": 2,
+  "expected_reference_turns": 3,
+  "speaker_map": {
+    "S2": "Борис"
+  },
+  "reference": [
+    {
+      "index": 0,
+      "start_seconds": 0.0,
+      "end_seconds": 2.0,
+      "text": "привет мир сегодня",
+      "source_track": "microphone",
+      "speaker_id": "Анна"
+    },
+    {
+      "index": 1,
+      "start_seconds": 3.0,
+      "end_seconds": 5.0,
+      "text": "второй реплика здесь",
+      "source_track": "microphone",
+      "speaker_id": "Борис"
+    },
+    {
+      "index": 2,
+      "start_seconds": 6.0,
+      "end_seconds": 8.0,
+      "text": "…",
+      "source_track": "system",
+      "speaker_id": "Виктор"
+    }
+  ],
+  "hypothesis": [
+    {
+      "index": 0,
+      "start_seconds": 0.0,
+      "end_seconds": 2.0,
+      "text": "привет мир сегодня",
+      "source_track": "microphone",
+      "speaker_id": "Анна"
+    },
+    {
+      "index": 1,
+      "start_seconds": 3.0,
+      "end_seconds": 5.0,
+      "text": "второй реплика тут",
+      "source_track": "microphone",
+      "speaker_id": "S2"
+    },
+    {
+      "index": 2,
+      "start_seconds": 6.0,
+      "end_seconds": 7.0,
+      "text": "лишняя фраза",
+      "source_track": "system",
+      "speaker_id": "Гость"
+    }
+  ]
+}

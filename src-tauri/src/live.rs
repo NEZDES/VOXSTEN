@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     fs,
     io::{BufWriter, Read, Write},
     path::{Path, PathBuf},
@@ -13,8 +14,8 @@ use flac_codec::{
 };
 use serde::{Deserialize, Serialize};
 use std::sync::{
-    Arc,
     atomic::{AtomicBool, Ordering},
+    Arc, Mutex, OnceLock,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -59,7 +60,7 @@ impl ArchiveFormat {
     }
 }
 
-fn archive_timestamp(now_ms: i64) -> String {
+pub(crate) fn archive_timestamp(now_ms: i64) -> String {
     let seconds = now_ms.div_euclid(1000);
     let days = seconds.div_euclid(86_400);
     let seconds_of_day = seconds.rem_euclid(86_400);
@@ -78,6 +79,123 @@ fn archive_timestamp(now_ms: i64) -> String {
     let minute = seconds_of_day / 60 % 60;
     let second = seconds_of_day % 60;
     format!("{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}")
+}
+
+pub(crate) fn is_mixed_archive(path: &std::path::Path) -> bool {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| {
+            stem.eq_ignore_ascii_case("mixed") || stem.starts_with("mixed-")
+        })
+}
+
+pub(crate) fn is_track_manifest(name: &str) -> bool {
+    name == "tracks.json" || (name.starts_with("tracks-") && name.ends_with(".json"))
+}
+
+/// Prefer a timestamped manifest from the current naming scheme, falling back
+/// to the legacy `tracks.json` that older archives still carry.
+pub(crate) fn read_track_manifest(directory: &std::path::Path) -> std::io::Result<String> {
+    let legacy = directory.join("tracks.json");
+    let mut manifests = fs::read_dir(directory)?.collect::<Result<Vec<_>, _>>()?;
+    manifests.sort_by_key(|entry| entry.file_name());
+    let path = manifests
+        .into_iter()
+        .find(|entry| {
+            let name = entry.file_name();
+            name.to_str()
+                .is_some_and(|name| name != "tracks.json" && is_track_manifest(name))
+                && entry.path().is_file()
+        })
+        .map_or(legacy, |entry| entry.path());
+    fs::read_to_string(path)
+}
+
+/// Name of the crash-safe capture description written next to the raw tracks.
+pub(crate) const CAPTURE_METADATA_FILE: &str = "capture.json";
+
+/// Durable description of a live capture.
+///
+/// Written before the first audio packet and refreshed when a track's start
+/// offset becomes known, so crash recovery can keep the original timeline
+/// instead of guessing zero. Every field is optional on read: an older or
+/// partially written file simply yields less information, never a wrong one.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct CaptureMetadata {
+    pub started_ms: i64,
+    #[serde(default)]
+    pub source: Option<LiveSource>,
+    #[serde(default)]
+    pub archive_format: Option<ArchiveFormat>,
+    #[serde(default)]
+    pub microphone_offset_seconds: Option<f64>,
+    #[serde(default)]
+    pub system_offset_seconds: Option<f64>,
+}
+
+pub(crate) fn read_capture_metadata(directory: &Path) -> Option<CaptureMetadata> {
+    let text = fs::read_to_string(directory.join(CAPTURE_METADATA_FILE)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Session folders this process is still writing to. Recovery must never read
+/// a raw track that is being appended concurrently.
+fn active_capture_directories() -> &'static Mutex<HashSet<PathBuf>> {
+    static DIRECTORIES: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    DIRECTORIES.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn register_active_capture(directory: &Path) {
+    let mut directories = active_capture_directories()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    directories.insert(directory.to_path_buf());
+    if let Ok(canonical) = directory.canonicalize() {
+        directories.insert(canonical);
+    }
+}
+
+fn unregister_active_capture(directory: &Path) {
+    let mut directories = active_capture_directories()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    directories.remove(directory);
+    if let Ok(canonical) = directory.canonicalize() {
+        directories.remove(&canonical);
+    }
+}
+
+/// True while this process still owns a capture writing into `directory`.
+///
+/// Callers that recover raw audio must additionally guarantee that no other
+/// process is recording into the same session folder.
+pub(crate) fn is_capture_active(directory: &Path) -> bool {
+    let directories = active_capture_directories()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    directories.contains(directory)
+        || directory
+            .canonicalize()
+            .is_ok_and(|canonical| directories.contains(&canonical))
+}
+
+/// Name a mix after the earliest archived track so repeated sessions in one
+/// directory never collide.
+pub(crate) fn mixed_archive_stem<'a>(
+    tracks: impl IntoIterator<Item = &'a std::path::Path>,
+    started_ms: i64,
+) -> String {
+    let timestamp = tracks
+        .into_iter()
+        .filter_map(|path| {
+            let stem = path.file_stem()?.to_str()?;
+            stem.strip_prefix("microphone-")
+                .or_else(|| stem.strip_prefix("system-"))
+        })
+        .min()
+        .map(str::to_owned)
+        .unwrap_or_else(|| archive_timestamp(started_ms));
+    format!("mixed-{timestamp}")
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -241,6 +359,50 @@ impl LiveCapture {
         self.error = Some(error.to_string());
     }
 
+    fn capture_metadata(&self) -> CaptureMetadata {
+        CaptureMetadata {
+            started_ms: self.started_ms,
+            source: Some(self.source),
+            archive_format: Some(self.archive_format),
+            microphone_offset_seconds: self.mic_start_offset,
+            system_offset_seconds: self.sys_start_offset,
+        }
+    }
+
+    /// Stages, fsyncs and renames `capture.json`, so recovery never sees a
+    /// torn description. A failure costs recovery its offsets, never audio.
+    fn persist_capture_metadata(&self) -> Result<()> {
+        let staged = self.directory.join("capture.json.partial");
+        let path = self.directory.join(CAPTURE_METADATA_FILE);
+        let result = (|| -> Result<()> {
+            fs::write(
+                &staged,
+                serde_json::to_vec_pretty(&self.capture_metadata())?,
+            )?;
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&staged)?
+                .sync_all()?;
+            fs::rename(&staged, &path)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&staged);
+        }
+        result
+    }
+
+    fn persist_capture_metadata_best_effort(&self) {
+        if !self.keep_audio || self.directory.as_os_str().is_empty() {
+            return;
+        }
+        if let Err(error) = self.persist_capture_metadata() {
+            if let Some(path) = self.log_path.as_ref() {
+                debug_log(path, &format!("capture metadata not persisted: {error}"));
+            }
+        }
+    }
+
     pub fn finish(&mut self) -> Result<Vec<PathBuf>> {
         if self.finalization_cancel.load(Ordering::Acquire) {
             anyhow::bail!("Live finalization cancelled; raw audio retained");
@@ -321,8 +483,8 @@ impl LiveCapture {
             }
         }
         if !tracks.is_empty() {
-            let manifest = self.directory.join("tracks.json");
-            let staged = self.directory.join("tracks.json.partial");
+            let manifest = self.directory.join(format!("tracks-{timestamp}.json"));
+            let staged = manifest.with_extension("json.partial");
             archive_guard.paths.push(staged.clone());
             fs::write(&staged, serde_json::to_string_pretty(&tracks)?)?;
             fs::OpenOptions::new()
@@ -332,7 +494,7 @@ impl LiveCapture {
             check_archive_cancel(Some(&self.finalization_cancel))?;
             // A pre-existing manifest may describe recovery material. Do not
             // replace it silently during retry/finalization.
-            if manifest.exists() {
+            if manifest.exists() || self.directory.join("tracks.json").exists() {
                 anyhow::bail!("Track manifest already exists; recovery material retained");
             }
             fs::rename(&staged, &manifest)?;
@@ -361,6 +523,11 @@ impl LiveCapture {
         fs::create_dir_all(&self.directory)?;
         self.microphone_path = self.directory.join("microphone.f32");
         self.system_path = self.directory.join("system.f32");
+        // Recovery must never read a track this process is still appending to.
+        register_active_capture(&self.directory);
+        // Persist the session description before the first packet so a crash
+        // leaves enough metadata to recover the tracks.
+        self.persist_capture_metadata_best_effort();
         Ok(())
     }
 
@@ -436,10 +603,20 @@ impl LiveCapture {
             };
             if timestamp_100ns >= origin {
                 let offset = (timestamp_100ns - origin) as f64 / 10_000_000.0;
+                let first_offset = if microphone {
+                    self.mic_start_offset.is_none()
+                } else {
+                    self.sys_start_offset.is_none()
+                };
                 if microphone {
                     self.mic_start_offset.get_or_insert(offset);
                 } else {
                     self.sys_start_offset.get_or_insert(offset);
+                }
+                if first_offset {
+                    // Keep the durable description in step with the first
+                    // known offset; recovery reuses it instead of guessing 0.
+                    self.persist_capture_metadata_best_effort();
                 }
                 let start = (offset * 48_000.0) as usize;
                 let end = if microphone {
@@ -481,6 +658,16 @@ impl LiveCapture {
             track.drain(..remove);
             *base += remove;
         }
+    }
+}
+
+impl Drop for LiveCapture {
+    fn drop(&mut self) {
+        // Flush the raw tracks first, then release the guard: recovery may read
+        // the files as soon as the directory is no longer registered.
+        drop(self.microphone_file.take());
+        drop(self.system_file.take());
+        unregister_active_capture(&self.directory);
     }
 }
 
@@ -779,7 +966,8 @@ pub mod platform {
         let raw = capture.microphone_path.clone();
         let archive = capture.finish().unwrap();
         assert_eq!(archive.len(), 2);
-        let manifest: serde_json::Value = serde_json::from_slice(&fs::read(directory.join("tracks.json")).unwrap()).unwrap();
+        let manifest: serde_json::Value =
+            serde_json::from_str(&read_track_manifest(&directory).unwrap()).unwrap();
         let mic = manifest.as_array().unwrap().iter().find(|entry| entry["file"].as_str().unwrap().starts_with("microphone")).unwrap();
         let system = manifest.as_array().unwrap().iter().find(|entry| entry["file"].as_str().unwrap().starts_with("system")).unwrap();
         assert!((system["offset_seconds"].as_f64().unwrap() - mic["offset_seconds"].as_f64().unwrap() - 0.5).abs() < 0.001);
@@ -794,6 +982,15 @@ pub mod platform {
         for entry in fs::read_dir(&directory).unwrap().flatten() { fs::remove_file(entry.path()).unwrap(); }
         fs::remove_dir(directory).unwrap();
     }
+    #[test]
+    fn invalid_packet_timestamp_never_becomes_anchor() {
+        assert_eq!(packet_stamp(true, 42, 0, 100, 999), 42);
+        // Invalid device timestamps are ignored: continue from the last good
+        // stamp, or fall back to the arrival clock.
+        assert_eq!(packet_stamp(false, 42, 0, 100, 999), 899);
+        assert_eq!(packet_stamp(false, 42, 500, 100, 999), 500);
+    }
+
     use crate::capture_recovery::{CaptureAttempt, SupervisorEvent};
     use rubato::{FftFixedIn, Resampler};
     use std::{
@@ -830,6 +1027,19 @@ pub mod platform {
         (ticks as u128 * 10_000_000 / freq as u128) as u64
     }
 
+    /// Timestamp for one application-loopback packet. An invalid device
+    /// timestamp must never become the timeline anchor: continue from the
+    /// last good packet, or from the arrival clock when there is none.
+    fn packet_stamp(valid: bool, timestamp: u64, next_stamp: u64, span: u64, now: u64) -> u64 {
+        if valid {
+            timestamp
+        } else if next_stamp != 0 {
+            next_stamp
+        } else {
+            now.saturating_sub(span)
+        }
+    }
+
     fn capture_application(
         capture: &Arc<Mutex<LiveCapture>>,
         stop: &AtomicBool,
@@ -851,40 +1061,109 @@ pub mod platform {
         crate::capture_target::verify(target)?;
         if stop.load(Ordering::Acquire) { return Ok(()); }
         client.start_stream()?;
-        {
+        let log_path = {
             let mut state = capture.lock().unwrap();
             state.sys_format = "48000Hzx2ch/f32 (application)".into();
             state.system_capture_state = "capturing".into();
-        }
+            state.log_path.clone()
+        };
         let mut checked = std::time::Instant::now();
         let mut bytes = VecDeque::new();
         let mut next_stamp = 0;
+        // Collect only timing/counter metadata; no logging I/O on the packet path.
+        const MAX_TIMING_ANOMALIES: usize = 64;
+        let mut anomalies = Vec::with_capacity(if log_path.is_some() {
+            MAX_TIMING_ANOMALIES
+        } else {
+            0
+        });
+        let mut anomaly_count = 0u64;
+        let mut previous_packet: Option<(u64, u64, u64)> = None;
+        let mut received_frames = 0u64;
         let result = (|| -> Result<()> {
             while !stop.load(Ordering::Acquire) {
                 if checked.elapsed() >= std::time::Duration::from_secs(1) {
                     crate::capture_target::verify(target)?;
                     checked = std::time::Instant::now();
                 }
-                let info = reader.read_from_device_to_deque(&mut bytes)?;
-                if bytes.is_empty() { let _ = event.wait_for_event(100); continue; }
-                let packet: Vec<u8> = bytes.drain(..).collect();
-                let samples = bytes_to_mono_f32(&packet, 2, 4, true);
-                let span = samples.len() as u64 * 10_000_000 / 48_000;
-                let valid = info.timestamp != 0 && !info.flags.timestamp_error;
-                let stamp = if valid { info.timestamp } else if next_stamp != 0 {
-                    next_stamp
-                } else {
-                    qpc_100ns().saturating_sub(span)
-                };
-                next_stamp = stamp.saturating_add(span);
-                let mut state = capture.lock().unwrap();
-                state.sys_raw += samples.len() as u64;
-                if !valid { state.sys_error_packets += 1; }
-                state.append_timed(false, stamp, samples);
+                // Drain every packet the engine has queued. Waiting for one
+                // event per packet lets the queue grow when a wake-up covers
+                // more than one period; each packet keeps its own metadata.
+                loop {
+                    let info = reader.read_from_device_to_deque(&mut bytes)?;
+                    if bytes.is_empty() {
+                        break;
+                    }
+                    let packet: Vec<u8> = bytes.drain(..).collect();
+                    let samples = bytes_to_mono_f32(&packet, 2, 4, true);
+                    let span = samples.len() as u64 * 10_000_000 / 48_000;
+                    let valid = info.timestamp != 0 && !info.flags.timestamp_error;
+                    if log_path.is_some() {
+                        let (index_delta, qpc_delta) =
+                            previous_packet.map_or((0, 0), |(index, stamp, frames)| {
+                                let index_delta = if index == 0 && info.index == 0 {
+                                    0 // This endpoint may not supply a frame position.
+                                } else {
+                                    i128::from(info.index) - i128::from(index) - i128::from(frames)
+                                };
+                                let qpc_delta = if valid && stamp != 0 {
+                                    i128::from(info.timestamp)
+                                        - i128::from(stamp)
+                                        - i128::from(frames * 10_000_000 / 48_000)
+                                } else {
+                                    0
+                                };
+                                (index_delta, qpc_delta)
+                            });
+                        if info.flags.data_discontinuity
+                            || index_delta != 0
+                            || qpc_delta.unsigned_abs() >= 200_000
+                        {
+                            anomaly_count += 1;
+                            if anomalies.len() < MAX_TIMING_ANOMALIES {
+                                anomalies.push((
+                                    received_frames,
+                                    info.index,
+                                    index_delta,
+                                    qpc_delta,
+                                    info.flags.data_discontinuity,
+                                    info.flags.silent,
+                                    valid,
+                                ));
+                            }
+                        }
+                        previous_packet = Some((
+                            info.index,
+                            if valid { info.timestamp } else { 0 },
+                            samples.len() as u64,
+                        ));
+                        received_frames += samples.len() as u64;
+                    }
+                    let stamp = packet_stamp(valid, info.timestamp, next_stamp, span, qpc_100ns());
+                    next_stamp = stamp.saturating_add(span);
+                    let mut state = capture.lock().unwrap();
+                    state.sys_raw += samples.len() as u64;
+                    if !valid {
+                        state.sys_error_packets += 1;
+                    }
+                    state.append_timed(false, stamp, samples);
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                }
+                let _ = event.wait_for_event(100);
             }
             Ok(())
         })();
         let stopped = client.stop_stream();
+        if let Some(path) = log_path {
+            debug_log(&path, &format!("application loopback: received_frames={received_frames} timing_anomalies={anomaly_count}"));
+            for (frame, index, index_delta, qpc_delta, discontinuity, silent, timestamp_valid) in
+                anomalies
+            {
+                debug_log(&path, &format!("application loopback timing: received_frame={frame} device_index={index} index_delta_frames={index_delta} qpc_delta_100ns={qpc_delta} discontinuity={discontinuity} silent={silent} timestamp_valid={timestamp_valid}"));
+            }
+        }
         result?;
         stopped?;
         Ok(())
@@ -1192,72 +1471,93 @@ pub mod platform {
                                 anyhow::bail!("AUDCLNT_E_DEVICE_INVALIDATED: default render endpoint changed");
                             }
                         }
-                        let t0 = std::time::Instant::now();
-                        let info = reader.read_from_device_to_deque(&mut bytes)?;
-                        let t1 = std::time::Instant::now();
-                        // Bulk-convert: byte-wise popping costs per-packet CPU
-                        // on the time-critical capture thread.
-                        let raw: Vec<u8> = bytes.drain(..).collect();
-                        let mono = bytes_to_mono_f32(&raw, dev_ch, bytes_per_sample, float32);
-                        let raw_len = mono.len();
-                        healthy_audio_samples = healthy_audio_samples.saturating_add(raw_len.saturating_mul(48_000) / dev_rate);
-                        crate::capture_recovery::reset_after_healthy_capture(reconnect_attempts, healthy_audio_samples);
-                        let samples_48k = if let Some(resampler) = resampler.as_mut() {
-                            pending.extend_from_slice(&mono);
-                            let mut out = Vec::new();
-                            while pending.len() >= chunk_size {
-                                out.extend(
-                                    resampler
-                                        .process(&[&pending[..chunk_size]], None)?
-                                        .remove(0),
-                                );
-                                pending.drain(..chunk_size);
+                        // Drain every queued packet per wake-up. One event
+                        // per packet would fall behind whenever a wake-up
+                        // covers several periods; each packet still carries
+                        // its own timestamp and flags.
+                        loop {
+                            let t0 = std::time::Instant::now();
+                            let info = reader.read_from_device_to_deque(&mut bytes)?;
+                            let t1 = std::time::Instant::now();
+                            // Bulk-convert: byte-wise popping costs per-packet CPU
+                            // on the time-critical capture thread.
+                            let raw: Vec<u8> = bytes.drain(..).collect();
+                            if raw.is_empty() {
+                                break;
                             }
-                            if skip > 0 {
-                                let drop = skip.min(out.len());
-                                out.drain(..drop);
-                                skip -= drop;
+                            let mono = bytes_to_mono_f32(&raw, dev_ch, bytes_per_sample, float32);
+                            let raw_len = mono.len();
+                            healthy_audio_samples = healthy_audio_samples.saturating_add(raw_len.saturating_mul(48_000) / dev_rate);
+                            crate::capture_recovery::reset_after_healthy_capture(reconnect_attempts, healthy_audio_samples);
+                            let samples_48k = if let Some(resampler) = resampler.as_mut() {
+                                pending.extend_from_slice(&mono);
+                                let mut out = Vec::new();
+                                while pending.len() >= chunk_size {
+                                    out.extend(
+                                        resampler
+                                            .process(&[&pending[..chunk_size]], None)?
+                                            .remove(0),
+                                    );
+                                    pending.drain(..chunk_size);
+                                }
+                                if skip > 0 {
+                                    let drop = skip.min(out.len());
+                                    out.drain(..drop);
+                                    skip -= drop;
+                                }
+                                out
+                            } else {
+                                mono
+                            };
+                            let t2 = std::time::Instant::now();
+                            let mut state = capture.lock().unwrap();
+                            let t3 = std::time::Instant::now();
+                            let valid = info.timestamp != 0 && !info.flags.timestamp_error;
+                            if info.flags.timestamp_error {
+                                if mic {
+                                    state.mic_error_packets += 1;
+                                } else {
+                                    state.sys_error_packets += 1;
+                                }
                             }
-                            out
-                        } else {
-                            mono
-                        };
-                        let t2 = std::time::Instant::now();
-                        let mut state = capture.lock().unwrap();
-                        let t3 = std::time::Instant::now();
-                        if !info.flags.timestamp_error {
-                            if info.timestamp != 0 {
+                            if valid {
                                 last_ts = info.timestamp;
                                 since_ts = 0;
                             }
+                            // Invalid timestamps still deliver real PCM: append it
+                            // with stamp 0 so it can never become the timeline
+                            // anchor, but no audio is dropped.
                             since_ts += samples_48k.len();
                             if mic {
                                 state.mic_raw += raw_len as u64;
                             } else {
                                 state.sys_raw += raw_len as u64;
                             }
-                            state.append_timed(mic, info.timestamp, samples_48k);
-                        } else if mic {
-                            state.mic_error_packets += 1;
-                        } else {
-                            state.sys_error_packets += 1;
+                            state.append_timed(
+                                mic,
+                                if valid { info.timestamp } else { 0 },
+                                samples_48k,
+                            );
+                            // Phase accounting for loop diagnostics.
+                            let read_us = t1.saturating_duration_since(t0).as_micros() as u64;
+                            let work_us = t2.saturating_duration_since(t1).as_micros() as u64;
+                            let lock_us = t3.saturating_duration_since(t2).as_micros() as u64;
+                            if mic {
+                                state.mic_iters += 1;
+                                state.mic_read_us += read_us;
+                                state.mic_work_us += work_us;
+                                state.mic_lock_us += lock_us;
+                            } else {
+                                state.sys_iters += 1;
+                                state.sys_read_us += read_us;
+                                state.sys_work_us += work_us;
+                                state.sys_lock_us += lock_us;
+                            }
+                            drop(state);
+                            if stop_flag.load(Ordering::Relaxed) {
+                                break;
+                            }
                         }
-                        // Phase accounting for loop diagnostics.
-                        let read_us = t1.saturating_duration_since(t0).as_micros() as u64;
-                        let work_us = t2.saturating_duration_since(t1).as_micros() as u64;
-                        let lock_us = t3.saturating_duration_since(t2).as_micros() as u64;
-                        if mic {
-                            state.mic_iters += 1;
-                            state.mic_read_us += read_us;
-                            state.mic_work_us += work_us;
-                            state.mic_lock_us += lock_us;
-                        } else {
-                            state.sys_iters += 1;
-                            state.sys_read_us += read_us;
-                            state.sys_work_us += work_us;
-                            state.sys_lock_us += lock_us;
-                        }
-                        drop(state);
                         let waited = event.wait_for_event(100);
                         if waited.is_err() {
                             let mut state = capture.lock().unwrap();
@@ -1286,9 +1586,15 @@ pub mod platform {
                                 let drop = skip.min(out.len());
                                 out.drain(..drop);
                             }
-                            if !out.is_empty() && last_ts != 0 {
-                                let tail_ts = last_ts
-                                    + (since_ts as u64 * 10_000_000 / 48_000);
+                            if !out.is_empty() {
+                                // Keep the tail even when no valid device
+                                // timestamp was ever seen; stamp 0 preserves
+                                // it without anchoring the timeline.
+                                let tail_ts = if last_ts != 0 {
+                                    last_ts + (since_ts as u64 * 10_000_000 / 48_000)
+                                } else {
+                                    0
+                                };
                                 capture
                                     .lock()
                                     .unwrap()
@@ -1792,6 +2098,26 @@ mod tests {
     }
 
     #[test]
+    fn unstamped_pcm_is_kept_without_anchoring_timeline() {
+        let mut capture = LiveCapture::new(
+            "live".into(),
+            0,
+            LiveSource::System,
+            None,
+            false,
+            ArchiveFormat::Flac,
+            1.0,
+            PathBuf::new(),
+            None,
+        );
+        capture.append_timed(false, 0, vec![0.25; 480]);
+        assert_eq!(capture.system.len(), 480);
+        assert!(capture.timeline_origin_100ns.is_none());
+        assert!(capture.sys_start_offset.is_none());
+        assert_eq!(capture.sys_packets, 1);
+    }
+
+    #[test]
     fn microphone_gain_amplifies_and_clips() {
         let mut capture = LiveCapture::new(
             "live".into(),
@@ -1896,5 +2222,112 @@ mod tests {
         assert_eq!(&capture.microphone[10..], &[2.0; 10]);
         assert_eq!(capture.mic_gap_ms, 249);
         assert_eq!(capture.gap_resyncs, 0);
+    }
+
+    #[test]
+    fn capture_metadata_is_written_before_audio_and_tracks_offsets() {
+        let directory = std::env::temp_dir().join(format!(
+            "gigaam-capture-metadata-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let mut capture = LiveCapture::new(
+            "metadata".into(),
+            1_700_000_000_000,
+            LiveSource::SystemAndMicrophone,
+            None,
+            true,
+            ArchiveFormat::Wav,
+            1.0,
+            directory.clone(),
+            None,
+        );
+        capture.initialize_paths().unwrap();
+
+        let before = read_capture_metadata(&directory).expect("metadata written at start");
+        assert_eq!(before.started_ms, 1_700_000_000_000);
+        assert_eq!(before.microphone_offset_seconds, None);
+        assert_eq!(before.system_offset_seconds, None);
+
+        capture.append_timed(true, 10_000_000, vec![0.1; 48]);
+        capture.append_timed(false, 15_000_000, vec![0.1; 48]);
+        let after = read_capture_metadata(&directory).unwrap();
+        assert_eq!(after.microphone_offset_seconds, Some(0.0));
+        assert_eq!(after.system_offset_seconds, Some(0.5));
+
+        drop(capture);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn latched_archive_error_stays_fail_closed_while_prefix_is_recoverable() {
+        let directory = std::env::temp_dir().join(format!(
+            "gigaam-h3-recovery-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let mut capture = LiveCapture::new(
+            "h3".into(),
+            1_700_000_000_000,
+            LiveSource::Microphone,
+            None,
+            true,
+            ArchiveFormat::Wav,
+            1.0,
+            directory.clone(),
+            None,
+        );
+        capture.initialize_paths().unwrap();
+        capture.append_timed(true, 10_000_000, vec![0.5; 4_800]);
+        drop(capture.microphone_file.take());
+        capture.archive_error = Some("injected archive write failure".into());
+
+        let error = capture.finish().unwrap_err().to_string();
+        assert!(error.contains("integrity compromised"), "{error}");
+        assert_eq!(
+            capture.archive_error.as_deref(),
+            Some("injected archive write failure"),
+            "the integrity latch is never cleared"
+        );
+        assert!(capture.microphone_path.exists(), "raw prefix retained");
+        assert!(
+            !fs::read_dir(&directory).unwrap().flatten().any(|entry| {
+                entry
+                    .path()
+                    .extension()
+                    .is_some_and(|extension| extension == "wav")
+            }),
+            "a failed finalization publishes no archive"
+        );
+
+        drop(capture);
+        let report = crate::audio_export::recover_raw_track_archives(&directory).unwrap();
+        assert_eq!(report.recovered.len(), 1);
+        let mut reader = hound::WavReader::open(&report.recovered[0]).unwrap();
+        assert_eq!(reader.samples::<i16>().count(), 4_800);
+        assert_eq!(
+            fs::metadata(directory.join("microphone.f32"))
+                .unwrap()
+                .len(),
+            4_800 * 4
+        );
+        // The offset the capture persisted survives into the recovered manifest.
+        let manifest: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(directory.join("tracks-recovered.json")).unwrap(),
+        )
+        .unwrap();
+        let entry = &manifest.as_array().unwrap()[0];
+        assert_eq!(entry["offset_seconds"].as_f64(), Some(0.0));
+        assert_eq!(entry["file"].as_str(), Some("microphone-recovered.wav"));
+
+        fs::remove_dir_all(directory).unwrap();
     }
 }

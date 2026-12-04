@@ -36,6 +36,54 @@ flutter build windows --release
 
 `--no-default-features --features flutter-bridge` builds the bridge library without the Tauri shell. `flutter build windows` copies `src-tauri/target/release/gigaam_desktop_lib.dll` into the runner when it exists, so build the Rust library first. An unsigned portable ZIP without model weights can then be produced from the built runner:
 
+```powershell
+# Tauri shell (NSIS/portable resource) build, Windows x64.
+# Run from the repo root. CARGO_NET_OFFLINE must be unset: in offline mode
+# ort-sys skips provisioning its locked prebuilt (onnxruntime.lib) and the
+# release link fails with LNK1120.
+
+# Cold cache bootstrap (once, from a clean checkout): ort-sys needs the
+# locked prebuilt in its cache, but a default Tauri build cannot start until
+# the ORT DLLs exist for `bundle > resources`. Break the circle by building
+# the library first -- this does not need the Tauri shell or the DLLs and
+# preserves all prior artifacts (do NOT run `cargo clean`):
+cargo build --locked --manifest-path src-tauri/Cargo.toml --release --lib --no-default-features
+
+# Then stage the DLLs only (no Cargo build yet), then run the locked Tauri
+# shell build so tauri-build can resolve `bundle > resources`:
+pwsh -NoProfile -File scripts/stage_voxsten_windows_ort.ps1 -SkipBuild
+pwsh -NoProfile -File scripts/stage_voxsten_windows_ort.ps1
+
+# The script reads the five literal `target/release/*.dll` inputs from the
+# real src-tauri/tauri.conf.json and copies them from the exact locked
+# ort-sys 2.0.0-rc.13 distribution into BOTH the literal resource directory
+# (src-tauri/target/release) and Cargo's `--target` output directory
+# (src-tauri/target/<triple>/release). This matters because tauri.conf.json
+# names the resources as literal `target/release/*.dll` paths while the
+# scripted Cargo build uses `--target x86_64-pc-windows-msvc`, which writes to
+# `target/<triple>/release`; staging only the latter leaves tauri-build unable
+# to resolve the literal paths on a clean target. Use `-DryRun` to print the
+# plan (non-mutating, works with no executable present), `-SkipBuild` to stage
+# only when the native build is run manually, and `-OrtCacheDir` when the ORT
+# cache is not under LOCALAPPDATA. Missing target directories are created;
+# existing artifacts are never deleted.
+
+# The script's direct Cargo build does not produce an NSIS installer.
+# For installer and portable packages, run Tauri CLI with its default paths
+# and without a CARGO_TARGET_DIR override, then collect those artifacts:
+npm run tauri -- build --bundles nsis
+python scripts/package-voxsten-windows.py
+```
+
+The equivalent build command the script runs (with the DLLs staged in both
+directories above) is:
+
+```
+cargo build --locked --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc --target-dir src-tauri/target --release --no-default-features --features tauri-shell,record-shortcut
+```
+
+The staging script's pinned dist (`efb686…`, `cuda13,tensorrt,nvrtx,directml`) comes from `ort-sys`'s locked dependency table; it is verified by `scripts/tests/test_stage_voxsten_windows_ort.py` (runs on any host).
+
 ```sh
 python scripts/package_voxsten_flutter.py \
   --runner flutter_app/build/windows/x64/runner/Release \

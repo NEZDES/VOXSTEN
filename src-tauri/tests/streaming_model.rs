@@ -105,7 +105,8 @@ fn transcribe(processor: &mut NativeFileProcessor, path: &Path) -> (Vec<Transcri
 #[test]
 #[ignore = "requires pinned models via GIGAAM_TEST_MODELS"]
 fn phrase_queue_persists_real_model_output() {
-    let model = PathBuf::from(std::env::var_os("GIGAAM_TEST_MODELS").expect("set GIGAAM_TEST_MODELS"));
+    let model =
+        PathBuf::from(std::env::var_os("GIGAAM_TEST_MODELS").expect("set GIGAAM_TEST_MODELS"));
     let mut processor = NativeFileProcessor::load(&model).unwrap();
     let mut task = job(&fixture_path("besarab-clean.wav"));
     task.status = TranscriptionStatus::Queued;
@@ -116,15 +117,99 @@ fn phrase_queue_persists_real_model_output() {
     assert!(process_next(&store, &mut processor, 1).unwrap());
     let segments = store.lock().unwrap().segments(&task.id).unwrap();
     assert!(!segments.is_empty());
-    assert!(segments.windows(2).all(|pair| pair[0].end_seconds <= pair[1].start_seconds));
-    let text = segments.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(" ").to_lowercase();
-    for anchor in ["меня зовут", "журналистика", "науку и технологии"] { assert_eq!(text.matches(anchor).count(), 1, "{anchor}: {text}"); }
+    assert!(
+        segments
+            .windows(2)
+            .all(|pair| pair[0].end_seconds <= pair[1].start_seconds)
+    );
+    let text = segments
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    for anchor in ["меня зовут", "журналистика", "науку и технологии"]
+    {
+        assert_eq!(text.matches(anchor).count(), 1, "{anchor}: {text}");
+    }
 }
 
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../tests/fixtures")
         .join(name)
+}
+
+#[test]
+#[ignore = "requires verified models; run by name with VOXSTEN_QA_PROVIDER=cpu|cuda|directml"]
+fn provider_speech_quality_against_cpu() {
+    use gigaam_desktop_lib::gpu_runtime::{DeviceConfig, DeviceMode, PreferredGpuProvider};
+    use gigaam_desktop_lib::model_manager::ModelVariant;
+    let models =
+        PathBuf::from(std::env::var_os("GIGAAM_TEST_MODELS").expect("set GIGAAM_TEST_MODELS"));
+    let provider = std::env::var("VOXSTEN_QA_PROVIDER").expect("set VOXSTEN_QA_PROVIDER");
+    let cuda = std::env::var_os("VOXSTEN_QA_CUDA_DIR").map(PathBuf::from);
+    let run = |mode, preferred_gpu, expected: &str| {
+        let config = DeviceConfig {
+            mode,
+            preferred_gpu,
+            ..Default::default()
+        };
+        let mut processor = NativeFileProcessor::load_variant_with_config(
+            &models,
+            ModelVariant::default(),
+            config,
+            cuda.as_deref(),
+            Some(2),
+        )
+        .unwrap_or_else(|err| panic!("{expected} unavailable: {err:#}"));
+        assert_eq!(processor.provider(), expected);
+        let (segments, duration) = transcribe(&mut processor, &fixture_path("besarab-clean.wav"));
+        let stats = processor
+            .last_telemetry()
+            .expect("actual inference telemetry");
+        assert_eq!(stats.provider, expected);
+        assert!(stats.fallback_reason.is_none(), "{stats:?}");
+        let text = segments
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        for anchor in FIXTURES[0].1 {
+            assert!(text.contains(anchor), "{expected} omitted {anchor:?}");
+        }
+        println!(
+            "provider={expected} segments={} audio_s={duration:.3} cold_ms={} process_ms={} peak_vram_mb={:?} gpu_nodes={} cpu_nodes={}",
+            segments.len(),
+            stats.cold_load_ms,
+            stats.process_ms,
+            stats.peak_vram_mb,
+            stats.gpu_nodes,
+            stats.cpu_nodes
+        );
+        (normalized(&text), duration)
+    };
+    let (reference, duration) = run(
+        DeviceMode::CpuOnly,
+        PreferredGpuProvider::Auto,
+        "CPUExecutionProvider",
+    );
+    assert!(!reference.is_empty());
+    let (preferred, expected) = match provider.as_str() {
+        "cpu" => return,
+        "cuda" => (PreferredGpuProvider::Cuda, "CUDAExecutionProvider"),
+        "directml" => (PreferredGpuProvider::DirectMl, "DmlExecutionProvider"),
+        _ => panic!("unknown VOXSTEN_QA_PROVIDER: {provider}"),
+    };
+    let (text, gpu_duration) = run(DeviceMode::GpuOnly, preferred, expected);
+    let disagreement = edit_distance(&reference, &text) as f64 / reference.chars().count() as f64;
+    println!("provider={expected} character_disagreement_vs_cpu={disagreement:.4}");
+    assert!((duration - gpu_duration).abs() < 0.01);
+    assert!(
+        disagreement <= 0.25,
+        "provider/CPU character disagreement: {disagreement}"
+    );
 }
 
 #[test]
@@ -141,7 +226,14 @@ fn streaming_file_transcription_matches_frozen_batch_baseline() {
     for (name, anchors) in FIXTURES {
         let path = fixture_path(name);
         let (segments, duration) = transcribe(&mut processor, &path);
-        assert!(segments.iter().enumerate().all(|(index, segment)| segment.index == index && segment.id == format!("streaming-fixture:{index}")), "{name}: unstable segment identity");
+        assert!(
+            segments
+                .iter()
+                .enumerate()
+                .all(|(index, segment)| segment.index == index
+                    && segment.id == format!("streaming-fixture:{index}")),
+            "{name}: unstable segment identity"
+        );
         let text = segments
             .iter()
             .map(|segment| segment.text.as_str())
