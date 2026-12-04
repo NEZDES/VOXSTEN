@@ -22,6 +22,7 @@
  */
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { installReforgedMock, routeFixtureAudio, type Locale } from '../reforged/mock-tauri';
 import { settle, stabilize, railButton, live as reforgedLive } from '../reforged/ui';
@@ -35,7 +36,7 @@ async function gotoDesktop(page: Page) {
 type Theme = 'dark' | 'light';
 type ShotState = 'idle' | 'recording' | 'paused' | 'finalizing';
 
-const SHOT_DIR = process.env.RECORDING_UX_SHOTS ?? '/home/hermes/.hermes/cache/scratch/voxsten-recording-ux';
+const SHOT_DIR = process.env.RECORDING_UX_SHOTS ?? path.join(tmpdir(), 'voxsten-recording-ux-shots');
 mkdirSync(SHOT_DIR, { recursive: true });
 
 const labels: Record<Locale, Record<string, RegExp>> = {

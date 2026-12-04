@@ -1,13 +1,14 @@
 /** One bounded visual/interaction pass. Real Svelte UI; synthetic IPC fixture, no native capture. */
 import { chromium } from '@playwright/test';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 const origin = process.env.INDUSTRIAL_PREVIEW_URL ?? 'http://127.0.0.1:5184';
-const out = process.env.INDUSTRIAL_SHOTS ?? '/home/hermes/.hermes/cache/scratch/voxsten-industrial';
+const out = process.env.INDUSTRIAL_SHOTS ?? path.join(tmpdir(), 'voxsten-industrial-shots');
 mkdirSync(out, { recursive: true });
 const browser = await chromium.launch({
-  executablePath: process.env.CHROMIUM_PATH ?? '/home/hermes/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome',
+  executablePath: process.env.CHROMIUM_PATH,
   headless: true, args: ['--no-sandbox', '--autoplay-policy=no-user-gesture-required']
 });
 const previous = process.env.INDUSTRIAL_RESUME === '1' ? JSON.parse(readFileSync(path.join(out,'manifest.json'),'utf8')) : null;

@@ -30,7 +30,7 @@
 //!
 //! Run (PowerShell):
 //! ```text
-//! $env:VOXSTEN_PROFILE_BASE='F:\Dev\iris-builds\voxsten-harvest-qa-33db669\switch-profile'
+//! $env:VOXSTEN_PROFILE_BASE = Join-Path $env:TEMP 'voxsten-switch-profile'
 //! $env:VOXSTEN_REQUIRE_ISOLATED_PROFILE='1'
 //! cargo test --manifest-path src-tauri\Cargo.toml --test windows_live_model_switch -- --ignored --nocapture --test-threads=1
 //! ```

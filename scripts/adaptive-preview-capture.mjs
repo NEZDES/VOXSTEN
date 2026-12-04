@@ -1,9 +1,10 @@
 // Bounded adaptive/source acceptance: real frontend, synthetic desktop IPC.
 import { chromium } from '@playwright/test';
 import {mkdirSync,writeFileSync,readFileSync} from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-const out=process.env.ADAPTIVE_SHOTS??'/home/hermes/.hermes/cache/scratch/voxsten-adaptive';mkdirSync(out,{recursive:true});
-const browser=await chromium.launch({executablePath:'/home/hermes/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome',headless:true,args:['--no-sandbox']});
+const out=process.env.ADAPTIVE_SHOTS??path.join(tmpdir(), 'voxsten-adaptive-shots');mkdirSync(out,{recursive:true});
+const browser=await chromium.launch({executablePath: process.env.CHROMIUM_PATH,headless:true,args:['--no-sandbox']});
 const result=process.env.ADAPTIVE_SOURCES_ONLY==='1'||process.env.ADAPTIVE_MOBILE_ONLY==='1'?JSON.parse(readFileSync(path.join(out,'manifest.json'),'utf8')):{fixture:'Real Svelte frontend; synthetic IPC, not native audio capture',shots:[],checks:[],errors:[]};
 if(process.env.ADAPTIVE_MOBILE_ONLY==='1'){result.shots=result.shots.filter(s=>s.group!=='390x844-dpr1');result.checks=result.checks.filter(c=>!c.name.startsWith('390x844-dpr1'));}
 if(process.env.ADAPTIVE_SOURCES_ONLY==='1'){result.harnessIssues=result.errors;result.errors=[];result.shots=result.shots.filter(s=>s.group!=='sources');result.checks=result.checks.filter(c=>!c.name.startsWith('microphone:')&&!c.name.startsWith('sources/'));}
