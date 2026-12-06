@@ -2,7 +2,7 @@
 
 ## Application
 
-- **VØXSTEN 0.3.5 FIELD**, [Windows x64 release](https://github.com/NEZDES/VOXSTEN/releases/tag/v0.3.5).
+- **VØXSTEN 0.3.5 FIELD**, build 73, source commit `ff0b5d8`, tag `v0.3.5`.
 - Original application code and interface: **kwexz**, MIT License — `Copyright (c) 2026 kwexz`.
   The MIT text is distributed with the product (`LICENSE` in the repository).
 - VØXSTEN is an independent product built on the GigaAM model family. It is not an official
@@ -17,12 +17,29 @@
 | ONNX Runtime (CUDA provider) | Microsoft ONNX Runtime | MIT |
 
 Model weights are **not** relicensed by the application's MIT licence; each item keeps its upstream
-terms. See the [third-party notices](../../THIRD_PARTY_NOTICES.md).
+terms. Full notices ship with the product in [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md).
 
 ## Demo audio
 
-The showcase uses synthetic speech created for VØXSTEN. The transcripts are output from the application.
+The three recordings shown (`release-brief.wav`, `product-review.wav`, `field-notes.wav`) were
+synthesized for this showcase with Windows SAPI, voice **Microsoft Irina Desktop**. They are
+machine-generated speech written specifically as neutral product copy: no person was recorded, no
+client material is present, and no third-party audio is reused.
 
 ## Screenshots
 
-Native 1440 × 960 captures from the packaged Windows x64 portable release.
+Captured from the packaged portable build on Windows x64 in an isolated QA profile. Viewport
+1440 × 960 at 1× scale; the viewport size was forced through CDP because the QA display is smaller
+than the designed window. Nothing in the interface, transcripts, model list or telemetry was
+composed by hand.
+
+Publication of these frames should keep this file alongside them.
+
+## Editorial visuals
+
+`hero.png`, `interface-pair.png` and `social-preview.jpg` use the native captures above,
+proportionally resized on neutral graphite editorial canvases. No interface elements, transcripts,
+measurements or charts were generated, repainted or substituted. Original captures are unchanged.
+Brand composition: NZDS/SOFTWARE, FIELD profile; design baseline: NIDL v1.0,
+`NZDS_DESIGN_LANGUAGE.md` (2026-12-04). Typography is rasterized from installed
+Segoe UI, Bahnschrift and Consolas; no font files are redistributed.
