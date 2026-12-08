@@ -1,0 +1,114 @@
+{
+  "application": "VOXSTEN",
+  "release": "0.3.6 SYNTHESIS",
+  "platform": "Windows x64",
+  "source_commit": "23e1122b5073b2b046206ee8c77e7f8fa26dd578",
+  "installer_sha256": "6addb7e8958b72c10e38ee54007908f29012f63de938151122ee888c9fb5f0da",
+  "binary_sha256": "637104c13a32b7978b3f965f9aafa88600f01daf432116334334a34333d24fa0",
+  "capture": {
+    "viewport_width": 1440,
+    "viewport_height": 960,
+    "device_pixel_ratio": 1,
+    "viewport_forced_via_cdp": true,
+    "viewport_method": "CDP Emulation.setDeviceMetricsOverride (Playwright page.setViewportSize)",
+    "isolated_profile": true,
+    "window_scale": "1x (AppliedDPI 96)"
+  },
+  "asr_providers": {
+    "asr": "CUDAExecutionProvider (NVIDIA GeForce RTX 2060, v3_e2e_ctc.fp32, FP32)",
+    "vad": "CPUExecutionProvider (Silero VAD)"
+  },
+  "screenshots": [
+    {
+      "file": "screenshots/01-home-ru-dark.png",
+      "screen": "home",
+      "locale": "ru",
+      "theme": "dark",
+      "description": "Main window with capture console and recent recordings",
+      "width": 1440,
+      "height": 960,
+      "bytes": 125711,
+      "sha256": "7722a25c2060e1edd65fb9a902a9bf78c4db6fafab69bd8de71596137f6367b6"
+    },
+    {
+      "file": "screenshots/02-transcript-ru-dark.png",
+      "screen": "editor-transcript",
+      "locale": "ru",
+      "theme": "dark",
+      "description": "Editor with real demo transcript, timecodes and audio player",
+      "width": 1440,
+      "height": 960,
+      "bytes": 125760,
+      "sha256": "77d8ec6e69d6931b104037c43bf1ba8d892966d16b2b6ac16472370a7c45eeda"
+    },
+    {
+      "file": "screenshots/03-summary-ru-dark.png",
+      "screen": "editor-summary",
+      "locale": "ru",
+      "theme": "dark",
+      "description": "Editor summary tab with a real generated summary",
+      "width": 1440,
+      "height": 960,
+      "bytes": 126369,
+      "sha256": "d447ebcbadc43b2468fd24c93f0fb90b0f5ae9192be9409a93366cb459a75fef"
+    },
+    {
+      "file": "screenshots/04-summary-settings-ru-dark.png",
+      "screen": "summary-settings",
+      "locale": "ru",
+      "theme": "dark",
+      "description": "Summarization settings: profiles, context, generation limit, chunk strategy",
+      "width": 1440,
+      "height": 960,
+      "bytes": 117028,
+      "sha256": "18c3e8fc94ba74fdb4476af7172bab70b91e6376404fb5398fc66f62c79b48ea"
+    },
+    {
+      "file": "screenshots/05-history-ru-dark.png",
+      "screen": "history",
+      "locale": "ru",
+      "theme": "dark",
+      "description": "History with four demo recordings",
+      "width": 1440,
+      "height": 960,
+      "bytes": 110306,
+      "sha256": "1378a6acf36fee73c0e0d61195e2357456c6b84f116a1a136090afc4fad37fe6"
+    },
+    {
+      "file": "screenshots/06-summary-en-light.png",
+      "screen": "editor-summary",
+      "locale": "en",
+      "theme": "light",
+      "description": "Editor summary tab in English, light theme",
+      "width": 1440,
+      "height": 960,
+      "bytes": 117656,
+      "sha256": "2bbea7fa2eaa10250cfdf9d2d0cdf07d8ee91953e8edca164ff467c972b00c72"
+    },
+    {
+      "file": "screenshots/07-compare-ru-dark.png",
+      "screen": "model-comparison",
+      "locale": "ru",
+      "theme": "dark",
+      "description": "Real INT8 vs FP32 comparison on one demo file",
+      "width": 1440,
+      "height": 960,
+      "bytes": 122547,
+      "sha256": "36037a9a92fc4e0f7ee0b9be444a4de78b9a7c59110bc325fc8decc150499e6a"
+    },
+    {
+      "file": "screenshots/08-runtime-ru-dark.png",
+      "screen": "runtime-diagnostics",
+      "locale": "ru",
+      "theme": "dark",
+      "description": "Runtime diagnostics after a real file ASR run",
+      "width": 1440,
+      "height": 960,
+      "bytes": 108926,
+      "sha256": "9b43cab728983391614926b48e51e4e75447e9181fe140d5642991556d7975b9"
+    }
+  ],
+  "count": 8,
+  "attribution": "ATTRIBUTION.md",
+  "capture_notes": "CAPTURE-NOTES.md"
+}

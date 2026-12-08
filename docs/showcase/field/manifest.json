@@ -5,6 +5,9 @@
   "tag": "v0.3.5",
   "release": "https://github.com/NEZDES/VOXSTEN/releases/tag/v0.3.5",
   "platform": "Windows x64 (packaged portable)",
+  "build": 73,
+  "attribution": "ATTRIBUTION.md",
+  "capture_notes": "CAPTURE-NOTES.md",
   "count": 10,
   "screenshots": [
     {

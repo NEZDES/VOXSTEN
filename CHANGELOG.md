@@ -37,7 +37,7 @@ Limits: builds are unsigned; connection presets are starting points, not third-p
 - **Надёжность (REFINED):** отмена длинных задач sidecar, отзывчивый health, восстановление PCM16 из сохранённых raw-сэмплов, удаление без «строки без аудио», откат импорта при несовпадении строк, durable WebSocket replay.
 - **HARVEST:** резервная копия библиотеки в Google Drive с проверяемым восстановлением, заметки с изображениями, имена спикеров в экспорте, уникальные имена архивов повторных сессий.
 
-Ограничения: артефакты не подписаны; GPU-телеметрия только NVIDIA (DirectML и другие GPU — пустые поля, не нули); восстановление возвращает только полностью записанные сэмплы; резервная копия в Drive односторонняя. Проверки: frontend 28 файлов / 182 теста, Rust 411 passed / 19 ignored, нативный smoke на упакованном portable с реальным CUDA-инференсом.
+Ограничения: артефакты не подписаны; GPU-телеметрия только NVIDIA (DirectML и другие GPU — пустые поля, не нули); восстановление возвращает только полностью записанные сэмплы; резервная копия в Drive односторонняя. [Проверка опубликованной сборки](docs/releases/v0.3.5.md#проверка).
 
 ### English
 
@@ -50,7 +50,7 @@ Limits: builds are unsigned; connection presets are starting points, not third-p
 - **Reliability (REFINED):** cancellable long sidecar jobs, responsive health, PCM16 recovery from preserved raw samples, deletion that cannot leave a row without audio, import rollback on row-count mismatch, durable WebSocket replay.
 - **HARVEST:** whole-library Google Drive backup with verified restore, notes with images, speaker names in exports, unique archive names for repeated sessions.
 
-Limits: artifacts are unsigned; GPU telemetry is NVIDIA-only through NVML/CUDA (DirectML and other GPUs report empty fields, not zeros); recovery restores only complete samples; the Drive backup is one-way. Verification: frontend 28 files / 182 tests, Rust 411 passed / 19 ignored, native smoke on the packaged portable with real CUDA inference.
+Limits: artifacts are unsigned; GPU telemetry is NVIDIA-only through NVML/CUDA (DirectML and other GPUs report empty fields, not zeros); recovery restores only complete samples; the Drive backup is one-way. [Verification of the published build](docs/releases/v0.3.5.md#verification).
 
 ## 0.3.3 · HARVEST · 2026-12-02
 

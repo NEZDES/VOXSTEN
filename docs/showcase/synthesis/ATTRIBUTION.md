@@ -1,17 +1,47 @@
-# SYNTHESIS · интерфейс / interface
+# ATTRIBUTION — демо-аудио для кадров VØXSTEN 0.3.6 SYNTHESIS
 
-Кадры области настроек из нативного VØXSTEN 0.3.6 SYNTHESIS для Windows x64 (обрезка без изменения элементов интерфейса):
+## Происхождение
 
-- `ru-dark.png` — настройки саммаризации, русский интерфейс, тёмная тема.
-- `en-light.png` — тот же экран на английском, светлая тема.
+Все четыре аудиофайла, показанные на снимках, **сгенерированы локально** на том же Windows-хосте,
+где выполнялась съёмка. Сторонние записи, записи реальных людей и материалы из внешних
+источников не использовались.
 
-Поля подключения показывают демонстрационный локальный профиль. Это не заявление о наличии конкретной модели или проверке стороннего сервиса. На изображениях нет частных записей, содержимого ключей или корпоративных данных.
+| Файл | Источник |
+|---|---|
+| release-brief.wav | локальный синтез речи |
+| product-review.wav | локальный синтез речи |
+| field-notes.wav | локальный синтез речи |
+| team-sync.wav | локальный синтез речи |
 
-Settings-area captures from native VØXSTEN 0.3.6 SYNTHESIS for Windows x64 (cropped without changing interface elements):
+## Параметры синтеза
 
-- `ru-dark.png` — summarization settings in Russian, dark theme.
-- `en-light.png` — the same screen in English, light theme.
+- Движок: Microsoft System.Speech (SAPI), встроенный в Windows.
+- Голос: **Microsoft Irina Desktop**, локаль `ru-RU`.
+- Формат: WAV, PCM, 22 050 Гц, моно, 16 бит.
+- Тексты: написаны для этой съёмки, нейтральный продуктовый характер, без имён, контактов,
+  коммерческих данных и частных сведений. Скорость речи варьировалась (0, −1, +1, 0).
 
-Connection fields show an example local profile. They do not certify a third-party service or the availability of a particular model. The images contain no private recordings, credential values or corporate data.
+## Лицензия
 
-The earlier FIELD workstation gallery remains available in [`../field/`](../field/).
+Стороннего материала нет, поэтому лицензионных обязательств не возникает. Сгенерированные
+файлы и снимки можно свободно использовать в README, галерее и hero-баннере NEZDES/VOXSTEN.
+
+Сам голос Microsoft Irina Desktop — компонент Windows; его установка не распространяется
+вместе с этим архивом. В архиве лежат только снимки экрана, без аудиофайлов.
+
+## Программное обеспечение на кадрах
+
+VØXSTEN 0.3.6 SYNTHESIS — проект NEZDES/VOXSTEN, [лицензия MIT](../../../LICENSE). Проект основан на [GigaAM Desktop](https://github.com/kwexz/GigaAM-Desktop) автора kwexz. См. также [уведомления о сторонних компонентах](../../THIRD_PARTY_NOTICES.md). Модели распознавания и саммаризации на кадрах — GigaAM v3 E2E CTC (INT8/FP32)
+и локальная модель Ollama `qwen3.5:4b`; они использовались только для запуска и на снимках
+не распространяются.
+
+## Кадры и оформление
+
+Восемь кадров в [манифесте](manifest.json) сняты с упакованной Windows-сборки.
+Баннер `hero.png` использует исходный кадр `03-summary-ru-dark.png`,
+пропорционально уменьшенный без ретуши и замены элементов интерфейса.
+
+Ранее опубликованные `ru-dark.png` и `en-light.png` показывают обрезанную
+область настроек саммаризации той же версии. Поля содержат демонстрационный
+локальный профиль. Более ранние кадры [0.3.5 FIELD](../field/CAPTURE-NOTES.md)
+имеют отдельную атрибуцию.
