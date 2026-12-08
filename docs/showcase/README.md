@@ -1,6 +1,24 @@
 # VØXSTEN in screenshots
 
-[Current gallery · v0.3.2 REFORGED](reforged/README.md)
+[Product README](../../README.md) · [0.3.6 SYNTHESIS release](https://github.com/NEZDES/VOXSTEN/releases/tag/v0.3.6)
+
+## Current · v0.3.6 SYNTHESIS
+
+Two native Windows captures of the summarization settings introduced in 0.3.6: named provider profiles, model and context budget, generation limit and chunk strategy.
+
+| Русский · тёмная | English · light |
+| --- | --- |
+| [![Настройки саммаризации: профили подключения, модель, контекст и стратегия фрагментов. Русский интерфейс, тёмная тема.](synthesis/ru-dark.png)](synthesis/ru-dark.png) | [![Summarization settings: provider profiles, model, context window and chunk strategy. English interface, light theme.](synthesis/en-light.png)](synthesis/en-light.png) |
+
+*Same summarization settings, two interface languages and themes.* [Происхождение снимков / Capture attribution](synthesis/ATTRIBUTION.md).
+
+## Workstation gallery · v0.3.5 FIELD
+
+The main workspace gallery — recording, history, transcript editor, model comparison, runtime telemetry and appearance — is in the product README: [interface gallery](../../README.md#interface). Those ten captures come from packaged 0.3.5 FIELD and remain the reference for the screens SYNTHESIS builds on.
+
+## Archive · v0.3.2 REFORGED
+
+[Open the REFORGED gallery](reforged/README.md) — Russian and English captures of the 0.3.2 interface, with attribution.
 
 ## Archive · v0.3.1
 

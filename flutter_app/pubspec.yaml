@@ -1,7 +1,7 @@
 name: voxsten_flutter
 description: "VØXSTEN by NZDS/SOFTWARE — Sound into substance."
 publish_to: 'none'
-version: 0.3.0+1
+version: 0.3.6+1
 
 environment:
   sdk: ^3.10.7

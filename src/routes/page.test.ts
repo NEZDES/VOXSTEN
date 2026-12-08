@@ -373,218 +373,162 @@ describe('GigaAM page', () => {
 		await fireEvent.click(await screen.findByRole('button', { name: 'Начало фразы её окончание. Другая фраза.' }));
 		expect((document.querySelector('textarea') as HTMLTextAreaElement).value).toBe('Начало фразы её окончание. Другая фраза.');
 	});
-	it('does not show one recording’s summary duration on another recording', async () => {
-		const second = { ...historyItem, id: 'tx-2', source_filename: 'second.wav' };
-		mockBackend({ items: [historyItem, second] }); const backend = invoke.getMockImplementation()!;
+	const summarySettingsFixture = {
+		version: 2,
+		active_profile_id: 'p-ollama',
+		profiles: [{
+			id: 'p-ollama', name: 'Ollama (локально)', preset: 'ollama', kind: 'ollama',
+			endpoint: 'http://127.0.0.1:11434', model: 'qwen3.5:4b', model_path: '',
+			temperature: 0.2, max_tokens: 8192, context_tokens: 32768, timeout_secs: 300,
+			thinking: 'default', chunk_strategy: 'auto', has_key: false
+		}],
+		prompt_presets: [],
+		active_prompt_preset: 'brief',
+		custom_prompt: '',
+		auto_summarize: false
+	};
+	const builtinPrompts = [
+		{ id: 'brief', name_ru: 'Кратко', name_en: 'Brief', prompt: 'BRIEF PROMPT', builtin: true },
+		{ id: 'detailed', name_ru: 'Подробно', name_en: 'Detailed', prompt: 'DETAILED PROMPT', builtin: true },
+		{ id: 'meeting', name_ru: 'Протокол', name_en: 'Minutes', prompt: 'MEETING PROMPT', builtin: true },
+		{ id: 'technical', name_ru: 'Технически', name_en: 'Technical', prompt: 'TECHNICAL PROMPT', builtin: true },
+		{ id: 'actions', name_ru: 'Задачи', name_en: 'Actions', prompt: 'ACTIONS PROMPT', builtin: true },
+		{ id: 'proofread', name_ru: 'Вычитка', name_en: 'Proofread', prompt: 'PROOFREAD PROMPT', builtin: true }
+	];
+	function withSummaryBackend(extra: (command: string, args: unknown[]) => unknown = () => undefined) {
+		mockBackend({ items: [historyItem] });
+		const backend = invoke.getMockImplementation()!;
 		invoke.mockImplementation(async (command: string, ...args: unknown[]) => {
-			if (command === 'summarize_ollama') return 'Summary';
-			if (command === 'load_summary') return '';
-			return backend(command, ...args);
+			if (command === 'load_summary_settings') return structuredClone(summarySettingsFixture);
+			if (command === 'summary_prompt_presets') return structuredClone(builtinPrompts);
+			const value = extra(command, args);
+			return value === undefined ? backend(command, ...args) : value;
 		});
+	}
+	function summaryListener() {
+		const call = listen.mock.calls.findLast(([event]) => event === 'summary-event');
+		return call?.[1] as ((event: { payload: unknown }) => void) | undefined;
+	}
+	it('runs the active profile through summarize_recording with the selected prompt', async () => {
+		withSummaryBackend((command) => command === 'summarize_recording' ? 'Новое саммари' : undefined);
 		render(Page); await fireEvent.click(await screen.findByText('meeting.wav'));
 		await fireEvent.click(await screen.findByRole('switch'));
 		await fireEvent.click(await screen.findByRole('button', { name: 'Суммаризовать' }));
-		expect(await screen.findByText(/Время суммаризации/)).toBeTruthy();
-		await fireEvent.click(await screen.findByText('second.wav'));
-		await waitFor(() => expect(screen.queryByText(/Время суммаризации/)).toBeNull());
+		await waitFor(() => expect(invoke).toHaveBeenCalledWith('summarize_recording', {
+			id: 'tx-1', profileId: 'p-ollama', prompt: 'BRIEF PROMPT', stream: true, model: null
+		}));
+		expect(await screen.findByText('Новое саммари')).toBeInTheDocument();
 	});
-	it('uses the meeting preset without replacing the raw transcript', async () => {
-		mockBackend({ items: [historyItem] }); const backend = invoke.getMockImplementation()!;
-		invoke.mockImplementation(async (command: string, ...args: unknown[]) => command === 'summarize_ollama' ? 'Тестовый протокол' : backend(command, ...args));
-		render(Page);
-		await fireEvent.click(await screen.findByText('meeting.wav'));
-		await screen.findByText('Проверочный текст');
-		await fireEvent.click(await screen.findByRole('switch'));
-		await fireEvent.change(screen.getByRole('combobox', { name: 'Обработка текста' }), { target: { value: 'meeting' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Суммаризовать' }));
-		await waitFor(() => expect(invoke).toHaveBeenCalledWith('summarize_ollama', expect.objectContaining({ id: 'tx-1', prompt: expect.stringContaining('протокол совещания') })));
-		await fireEvent.click(screen.getByRole('switch'));
-		expect(await screen.findByText('Проверочный текст')).toBeInTheDocument();
+	it('awaits asynchronous native consent before sending a remote transcript', async () => {
+		withSummaryBackend();
+		const backend = invoke.getMockImplementation()!;
+		const remote = structuredClone(summarySettingsFixture);
+		remote.profiles[0].endpoint = 'https://example.test/v1';
+		invoke.mockImplementation(async (command: string, ...args: unknown[]) => command === 'load_summary_settings' ? remote : backend(command, ...args));
+		const consent = vi.spyOn(window, 'confirm').mockReturnValue(Promise.resolve(false) as unknown as boolean);
+		try {
+			render(Page); await fireEvent.click(await screen.findByText('meeting.wav'));
+			await fireEvent.click(await screen.findByRole('switch'));
+			await fireEvent.click(await screen.findByRole('button', { name: 'Суммаризовать' }));
+			await waitFor(() => expect(consent).toHaveBeenCalled());
+			expect(invoke.mock.calls.some(([command]) => command === 'summarize_recording')).toBe(false);
+		} finally { consent.mockRestore(); }
 	});
-	it('persists the prompt and sends it to the selected summary runtime', async () => {
-		localStorage.removeItem('gigaam-summary-prompt');
-		mockBackend({ items: [historyItem] }); const backend = invoke.getMockImplementation()!;
-		invoke.mockImplementation(async (command: string, ...args: unknown[]) => command === 'summarize_ollama' ? 'Summary' : backend(command, ...args));
-		const first = render(Page); await fireEvent.click(await screen.findByText('meeting.wav'));
+	it('keeps the previous saved summary when a regeneration fails', async () => {
+		withSummaryBackend((command) => {
+			if (command === 'load_summary') return 'Старое саммари';
+			if (command === 'summarize_recording') return Promise.reject(new Error('provider down'));
+			return undefined;
+		});
+		render(Page); await fireEvent.click(await screen.findByText('meeting.wav'));
 		await fireEvent.click(await screen.findByRole('switch'));
-		await fireEvent.click(screen.getByRole('button', { name: 'Промпт' }));
-		await fireEvent.input(screen.getByLabelText('Промпт суммаризации'), { target: { value: 'Составь план' } });
+		await screen.findByText('Старое саммари');
 		await fireEvent.click(screen.getByRole('button', { name: 'Суммаризовать' }));
-		await waitFor(() => expect(invoke).toHaveBeenCalledWith('summarize_ollama', expect.objectContaining({ prompt: 'Составь план' })));
-		first.unmount(); render(Page); await fireEvent.click(await screen.findByText('meeting.wav'));
-		await fireEvent.click(await screen.findByRole('switch')); await fireEvent.click(screen.getByRole('button', { name: 'Промпт' }));
-		expect((screen.getByLabelText('Промпт суммаризации') as HTMLTextAreaElement).value).toBe('Составь план');
-		localStorage.removeItem('gigaam-summary-prompt');
+		expect(await screen.findByText(/Предыдущее сохранённое саммари не изменено/)).toBeInTheDocument();
+		expect(screen.getByText('Старое саммари')).toBeInTheDocument();
+	});
+	it('shows streamed deltas in a preview that is separate from the saved summary', async () => {
+		let resolveSummary!: (text: string) => void;
+		withSummaryBackend((command) => {
+			if (command === 'load_summary') return 'Старое саммари';
+			if (command === 'summarize_recording') return new Promise<string>((resolve) => { resolveSummary = resolve; });
+			return undefined;
+		});
+		render(Page); await fireEvent.click(await screen.findByText('meeting.wav'));
+		await fireEvent.click(await screen.findByRole('switch'));
+		await screen.findByText('Старое саммари');
+		await fireEvent.click(screen.getByRole('button', { name: 'Суммаризовать' }));
+		const listener = summaryListener();
+		expect(listener).toBeTruthy();
+		listener!({ payload: { id: 'tx-1', kind: 'delta', text: 'Потоковый фрагмент' } });
+		expect(await screen.findByText('Потоковый фрагмент')).toBeInTheDocument();
+		expect(screen.getByLabelText('Предпросмотр потока')).toBeInTheDocument();
+		expect(screen.getByText('Старое саммари')).toBeInTheDocument();
+		resolveSummary('Итоговое саммари');
+		await waitFor(() => expect(screen.queryByLabelText('Предпросмотр потока')).toBeNull());
+		expect(await screen.findByText('Итоговое саммари')).toBeInTheDocument();
 	});
 	it('stops the summary belonging to the active recording', async () => {
-		mockBackend({ items: [historyItem] }); const backend = invoke.getMockImplementation()!;
 		let rejectSummary!: (error: Error) => void;
-		invoke.mockImplementation((command: string, ...args: unknown[]) => {
-			if (command === 'summarize_ollama') return new Promise((_resolve, reject) => { rejectSummary = reject; });
+		withSummaryBackend((command) => {
+			if (command === 'summarize_recording') return new Promise((_resolve, reject) => { rejectSummary = reject; });
 			if (command === 'cancel_summary') { rejectSummary(new Error('cancelled')); return Promise.resolve(); }
-			return backend(command, ...args);
+			return undefined;
 		});
 		render(Page); await fireEvent.click(await screen.findByText('meeting.wav')); await fireEvent.click(await screen.findByRole('switch'));
 		await fireEvent.click(await screen.findByRole('button', { name: 'Суммаризовать' }));
 		await fireEvent.click(await screen.findByRole('button', { name: 'Стоп' }));
-		expect(invoke).toHaveBeenCalledWith('cancel_summary', { id: historyItem.id });
+		expect(invoke).toHaveBeenCalledWith('cancel_summary', { id: 'tx-1' });
 		await waitFor(() => expect(screen.queryByRole('button', { name: 'Стоп' })).toBeNull());
 	});
 	it('clears the current summary without clearing the transcript', async () => {
-		mockBackend({ items: [historyItem] }); const backend = invoke.getMockImplementation()!;
-		invoke.mockImplementation(async (command: string, ...args: unknown[]) => command === 'load_summary' ? 'Existing summary' : backend(command, ...args));
+		withSummaryBackend((command) => command === 'load_summary' ? 'Existing summary' : undefined);
 		render(Page); await fireEvent.click(await screen.findByText('meeting.wav'));
 		await fireEvent.click(await screen.findByRole('switch')); await screen.findByText('Existing summary');
 		await fireEvent.click(screen.getByRole('button', { name: 'Очистить' }));
-		await waitFor(() => expect(invoke).toHaveBeenCalledWith('save_summary', { id: historyItem.id, text: '' }));
+		await waitFor(() => expect(invoke).toHaveBeenCalledWith('save_summary', { id: 'tx-1', text: '' }));
 		expect(invoke).not.toHaveBeenCalledWith('clear_transcript', expect.anything());
 	});
-	it('restores a saved Ollama model without replacing it when the list loads', async () => {
-		localStorage.setItem('gigaam-summary-settings', JSON.stringify({ source: 'ollama', endpoint: 'https://example.invalid/v1', model: '', ollama: 'custom:latest', gguf: '' }));
-		mockBackend();
-		const backend = invoke.getMockImplementation()!;
-		invoke.mockImplementation(async (command: string, ...args: unknown[]) => command === 'list_summary_models' ? ['other:latest', 'custom:latest'] : backend(command, ...args));
-		render(Page);
-		await openSettingsTab('Саммаризация');
-		const picker = screen.getByLabelText('Модель Ollama');
-		expect(picker.textContent).toContain('custom:latest');
-		await fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
-		await waitFor(() => expect(screen.getByText('other:latest')).toBeTruthy());
-		expect(picker.textContent).toContain('custom:latest');
-		await fireEvent.input(screen.getByPlaceholderText('Поиск модели'), { target: { value: 'other' } });
-		expect(picker.textContent).toContain('custom:latest');
-		localStorage.removeItem('gigaam-summary-settings');
-	});
-	it('saves the selected Ollama model and restores it after remount', async () => {
-		localStorage.removeItem('gigaam-summary-settings');
-		mockBackend(); const backend = invoke.getMockImplementation()!;
-		invoke.mockImplementation(async (command: string, ...args: unknown[]) => command === 'list_summary_models' ? ['model-one', 'model-two'] : backend(command, ...args));
-		const first = render(Page);
-		await openSettingsTab('Саммаризация');
-		await fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
-		await waitFor(() => expect(screen.getByText('model-two')).toBeTruthy());
-		await fireEvent.click(screen.getByLabelText('Модель Ollama')); await fireEvent.click(screen.getByText('model-two'));
-		await fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
-		expect(JSON.parse(localStorage.getItem('gigaam-summary-settings')!).ollama).toBe('model-two');
-		first.unmount(); render(Page);
-		await openSettingsTab('Саммаризация');
-		expect(screen.getByLabelText('Модель Ollama').textContent).toContain('model-two');
-		localStorage.removeItem('gigaam-summary-settings');
-	});
-	it('preserves the saved Ollama model if refresh returns no models', async () => {
-		localStorage.setItem('gigaam-summary-settings', JSON.stringify({ source: 'ollama', endpoint: 'https://example.invalid/v1', model: '', ollama: 'saved:latest', gguf: '' }));
-		mockBackend(); const backend = invoke.getMockImplementation()!;
-		invoke.mockImplementation(async (command: string, ...args: unknown[]) => command === 'list_summary_models' ? [] : backend(command, ...args));
-		render(Page);
-		await openSettingsTab('Саммаризация');
-		await fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
-		await waitFor(() => expect(invoke).toHaveBeenCalledWith('list_summary_models'));
-		expect(screen.getByLabelText('Модель Ollama').textContent).toContain('saved:latest');
-	});
-	it('restores API settings and cancels edits without storing a secret', async () => {
-		localStorage.setItem('gigaam-summary-settings', JSON.stringify({ source: 'api', endpoint: 'https://example.invalid/v1', model: 'saved-model', ollama: 'local-model', gguf: 'local.gguf' }));
-		mockBackend(); render(Page);
-		await openSettingsTab('Саммаризация');
-		const endpoint = screen.getByLabelText('Адрес API') as HTMLInputElement;
-		expect(endpoint.value).toBe('https://example.invalid/v1');
-		await fireEvent.input(endpoint, { target: { value: 'https://changed.invalid/v1' } });
-		await fireEvent.input(screen.getByLabelText('Ключ API'), { target: { value: 'example-secret-value' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Отмена' }));
-		expect(localStorage.getItem('gigaam-summary-settings')).not.toContain('example-secret-value');
-		await openSettingsTab('Саммаризация');
-		expect((screen.getByLabelText('Адрес API') as HTMLInputElement).value).toBe('https://example.invalid/v1');
-		localStorage.removeItem('gigaam-summary-settings');
-	});
-	it('saves a selected GGUF path and restores it after remount', async () => {
-		mockBackend(); open.mockResolvedValueOnce('C:\\models\\example.gguf');
-		const first = render(Page);
-		await openSettingsTab('Саммаризация');
-		await fireEvent.click(screen.getByLabelText('Источник суммаризации')); await fireEvent.click(screen.getByText('GGUF · локально'));
-		await fireEvent.click(screen.getByRole('button', { name: 'Выбрать' }));
-		await waitFor(() => expect((screen.getByLabelText('Файл модели') as HTMLInputElement).value).toBe('C:\\models\\example.gguf'));
-		await fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
-		first.unmount(); render(Page);
-		await openSettingsTab('Саммаризация');
-		expect((screen.getByLabelText('Файл модели') as HTMLInputElement).value).toBe('C:\\models\\example.gguf');
-	});
-	it('cancels GGUF selection without changing persisted model', async () => {
-		localStorage.setItem('gigaam-summary-settings', JSON.stringify({ source: 'gguf', endpoint: 'https://example.invalid/v1', model: '', ollama: 'local-model', gguf: 'C:\\models\\original.gguf' }));
-		mockBackend(); open.mockResolvedValueOnce('C:\\models\\replacement.gguf'); render(Page);
-		await openSettingsTab('Саммаризация');
-		await fireEvent.click(screen.getByRole('button', { name: 'Выбрать' }));
-		await waitFor(() => expect((screen.getByLabelText('Файл модели') as HTMLInputElement).value).toBe('C:\\models\\replacement.gguf'));
-		await fireEvent.click(screen.getByRole('button', { name: 'Отмена' }));
-		expect(JSON.parse(localStorage.getItem('gigaam-summary-settings')!).gguf).toBe('C:\\models\\original.gguf');
-		await openSettingsTab('Саммаризация');
-		expect((screen.getByLabelText('Файл модели') as HTMLInputElement).value).toBe('C:\\models\\original.gguf');
-	});
-	it('keeps the settings dialog open when credential storage fails', async () => {
-		localStorage.setItem('gigaam-summary-settings', JSON.stringify({ source: 'api', endpoint: 'https://example.invalid/v1', model: 'saved-model', ollama: 'local', gguf: '' }));
-		mockBackend(); const backend = invoke.getMockImplementation()!;
-		invoke.mockImplementation(async (command: string, ...args: unknown[]) => { if (command === 'set_summary_api_key') throw new Error('store unavailable'); return backend(command, ...args); });
-		render(Page);
-		await openSettingsTab('Саммаризация');
-		await fireEvent.input(screen.getByLabelText('Ключ API'), { target: { value: 'test-key' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
-		await waitFor(() => expect(screen.getByText('Не удалось сохранить настройки')).toBeTruthy());
-		expect(screen.getByLabelText('Ключ API')).toBeTruthy();
-		expect(localStorage.getItem('gigaam-summary-settings')).not.toContain('test-key');
-	});
-	it('saves an API model without persisting its key in browser storage', async () => {
-		mockBackend();
-		const backend = invoke.getMockImplementation()!;
-		invoke.mockImplementation(async (command: string, ...args: unknown[]) => command === 'list_summary_api_models' ? ['demo-model'] : backend(command, ...args));
-		const first = render(Page);
-		await openSettingsTab('Саммаризация');
-		await fireEvent.click(screen.getByLabelText('Источник суммаризации')); await fireEvent.click(screen.getByText('OpenAI-совместимый API'));
-		await fireEvent.input(screen.getByLabelText('Адрес API'), { target: { value: 'https://example.invalid/v1' } });
-		await fireEvent.input(screen.getByLabelText('Ключ API'), { target: { value: 'test-secret' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Проверить подключение и получить модели' }));
-		await waitFor(() => expect(screen.getByText('demo-model')).toBeTruthy());
-		await fireEvent.click(screen.getByLabelText('Модель API')); await fireEvent.click(screen.getByRole('button', { name: 'demo-model', hidden: true }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
-		await waitFor(() => expect(invoke).toHaveBeenCalledWith('set_summary_api_key', { key: 'test-secret', endpoint: 'https://example.invalid/v1' }));
-		expect(localStorage.getItem('gigaam-summary-settings')).not.toContain('test-secret');
-		first.unmount(); render(Page);
-		await openSettingsTab('Саммаризация');
-		expect((screen.getByLabelText('Адрес API') as HTMLInputElement).value).toBe('https://example.invalid/v1');
-		expect(screen.getByLabelText('Модель API').textContent).toContain('demo-model');
-	});
-	it('filters API models without changing the selected model', async () => {
-		localStorage.setItem('gigaam-summary-settings', JSON.stringify({ source: 'api', endpoint: 'https://example.invalid/v1', model: 'model-a', ollama: 'local', gguf: '' }));
-		mockBackend();
-		const backend = invoke.getMockImplementation()!;
-		invoke.mockImplementation(async (command: string, ...args: unknown[]) => command === 'list_summary_api_models' ? ['model-a', 'model-b'] : backend(command, ...args));
-		render(Page);
-		await openSettingsTab('Саммаризация');
-		await fireEvent.click(screen.getByRole('button', { name: 'Проверить подключение и получить модели' }));
-		await waitFor(() => expect(screen.getByText('model-b')).toBeTruthy());
-		await fireEvent.input(screen.getByPlaceholderText('Поиск модели'), { target: { value: 'model-b' } });
-		expect(screen.getByLabelText('Модель API').textContent).toContain('model-a');
-	});
-	it('does not replace a saved API model missing from a refreshed list', async () => {
-		localStorage.setItem('gigaam-summary-settings', JSON.stringify({ source: 'api', endpoint: 'https://example.invalid/v1', model: 'previous-model', ollama: 'local', gguf: '' }));
-		mockBackend(); const backend = invoke.getMockImplementation()!;
-		invoke.mockImplementation(async (command: string, ...args: unknown[]) => command === 'list_summary_api_models' ? ['another-model'] : backend(command, ...args));
-		render(Page);
-		await openSettingsTab('Саммаризация');
-		await fireEvent.click(screen.getByRole('button', { name: 'Проверить подключение и получить модели' }));
-		await waitFor(() => expect(screen.getByText('another-model')).toBeTruthy());
-		expect(screen.getByLabelText('Модель API').textContent).toContain('previous-model');
-	});
-	it('ignores a late API model response after settings are cancelled', async () => {
-		localStorage.setItem('gigaam-summary-settings', JSON.stringify({ source: 'api', endpoint: 'https://example.invalid/v1', model: 'saved-model', ollama: 'local', gguf: '' }));
-		mockBackend(); const backend = invoke.getMockImplementation()!;
-		let resolveModels!: (models: string[]) => void;
-		invoke.mockImplementation(async (command: string, ...args: unknown[]) => command === 'list_summary_api_models' ? new Promise<string[]>((resolve) => { resolveModels = resolve; }) : backend(command, ...args));
-		render(Page);
-		await openSettingsTab('Саммаризация');
-		await fireEvent.click(screen.getByRole('button', { name: 'Проверить подключение и получить модели' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Отмена' }));
-		resolveModels(['late-model']);
-		await openSettingsTab('Саммаризация');
-		expect(screen.queryByText('late-model')).toBeNull();
-		expect(screen.getByLabelText('Модель API').textContent).toContain('saved-model');
+	it('copies metrics-only diagnostics without transcript, stream or keys', async () => {
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+		withSummaryBackend((command) => command === 'summarize_recording' ? new Promise(() => {}) : undefined);
+		render(Page); await fireEvent.click(await screen.findByText('meeting.wav'));
+		await fireEvent.click(await screen.findByRole('switch'));
+		await fireEvent.click(await screen.findByRole('button', { name: 'Суммаризовать' }));
+		const listener = summaryListener()!;
+		listener({ payload: { id: 'tx-1', kind: 'delta', text: 'секретный поток' } });
+		listener({ payload: { id: 'tx-1', kind: 'stage', stage: 'chunk', index: 0, total: 1, message: 'готово' } });
+		listener({ payload: { id: 'tx-1', kind: 'log', level: 'warn', message: 'retry with sk-abcdefgh12345678' } });
+		listener({ payload: { id: 'tx-1', kind: 'metrics', provider: 'ollama', model: 'qwen3.5:4b', strategy: 'single', chunks: 1, chunk_index: 0, request_ms: 120, ttft_ms: 40, tokens_per_second: 12.5, input_tokens: 10, output_tokens: 20, reasoning_tokens: null, finish_reason: 'stop', http_status: 200, retry: 0, truncated: false } });
+		await fireEvent.click(screen.getByRole('button', { name: /^Журнал/ }));
+		expect((await screen.findAllByText(/HTTP 200/)).length).toBeGreaterThan(0);
+		await fireEvent.click(screen.getByRole('button', { name: 'Копировать диагностику' }));
+		await waitFor(() => expect(writeText).toHaveBeenCalled());
+		const text = writeText.mock.calls[0][0] as string;
+		expect(text).toContain('chunk 1/1 готово');
+		expect(text).toContain('HTTP 200');
+		expect(text).toContain('[redacted]');
+		expect(text).not.toContain('Проверочный текст');
+		expect(text).not.toContain('секретный поток');
+		expect(text).not.toContain('sk-abcdefgh12345678');
+	}, 15_000);
+	it('creates and saves a named prompt without dropping profiles', async () => {
+		withSummaryBackend();
+		render(Page); await fireEvent.click(await screen.findByText('meeting.wav'));
+		await fireEvent.click(await screen.findByRole('switch'));
+		await fireEvent.click(screen.getByRole('button', { name: 'Промпты…' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Добавить' }));
+		await fireEvent.input(screen.getByLabelText('Текст промпта'), { target: { value: 'Собери решения и риски' } });
+		await fireEvent.input(screen.getByLabelText('Название (RU)'), { target: { value: 'Решения' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Сохранить промпты' }));
+		await waitFor(() => expect(invoke).toHaveBeenCalledWith('save_summary_settings', {
+			settings: expect.objectContaining({
+				version: 2,
+				profiles: expect.arrayContaining([expect.objectContaining({ id: 'p-ollama' })]),
+				prompt_presets: [expect.objectContaining({ name_ru: 'Решения', prompt: 'Собери решения и риски', builtin: false })]
+			})
+		}));
 	});
 	it('shows both concurrent Drive branches without overwriting automatically', async () => {
 		vi.spyOn(window, 'confirm').mockReturnValue(true);
@@ -793,20 +737,23 @@ describe('GigaAM page', () => {
 		return settings;
 	}
 
-	it.each(['browser', 'native'] as const)('restores numeric summary preferences from %s persistence after mount', async (storage) => {
+	it('loads saved profile numbers into the summarization settings panel', async () => {
 		mockBackend();
-		const preferences = { source: 'ollama', ollama: 'test-local-model', temperature: 0.4, max_tokens: 2048, timeout_secs: 180 };
-		if (storage === 'browser') localStorage.setItem('gigaam-summary-settings', JSON.stringify(preferences));
-		else {
-			const backend = invoke.getMockImplementation()!;
-			invoke.mockImplementation(async (command: string, ...args: unknown[]) => command === 'load_summary_settings' ? preferences : backend(command, ...args));
-		}
+		const backend = invoke.getMockImplementation()!;
+		invoke.mockImplementation(async (command: string, ...args: unknown[]) => {
+			if (command === 'load_summary_settings') return {
+				...summarySettingsFixture,
+				profiles: [{ ...summarySettingsFixture.profiles[0], temperature: 0.4, max_tokens: 2048, timeout_secs: 180 }]
+			};
+			if (command === 'summary_prompt_presets') return structuredClone(builtinPrompts);
+			return backend(command, ...args);
+		});
 		render(Page);
 		await waitFor(() => expect(invoke).toHaveBeenCalledWith('load_summary_settings'));
 		await openSettingsTab('Саммаризация');
-		expect(screen.getByLabelText('Температура')).toHaveValue(0.4);
-		expect(screen.getByLabelText('Максимум токенов')).toHaveValue(2048);
-		expect(screen.getByLabelText('Таймаут (с)')).toHaveValue(180);
+		expect(await screen.findByLabelText('Температура')).toHaveValue(0.4);
+		expect(screen.getByLabelText('Лимит генерации, токенов')).toHaveValue(2048);
+		expect(screen.getByLabelText('Таймаут, с')).toHaveValue(180);
 	});
 
 	it('shows the first-run model download and invokes the downloader', async () => {

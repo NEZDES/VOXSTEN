@@ -32,7 +32,7 @@ use crate::{
     queue::{FileProcessor, process_next},
     secret_store, sidecar_asr,
     storage::Store,
-    summarization, webview_prefs,
+    summarization, summary_profiles, webview_prefs,
 };
 
 #[cfg(windows)]
@@ -151,7 +151,7 @@ impl ServiceRuntime {
             return true;
         }
         match target_url {
-            Some(url) => external_asr::is_loopback_url(url).unwrap_or(false),
+            Some(url) => summary_profiles::endpoint_is_loopback(url),
             None => false,
         }
     }
@@ -2426,6 +2426,32 @@ impl VoxstenService {
         max_tokens: Option<u32>,
         timeout_secs: Option<u64>,
     ) -> Result<String, ServiceError> {
+        self.summarize_api_with_key(
+            id,
+            endpoint,
+            model,
+            prompt,
+            temperature,
+            max_tokens,
+            timeout_secs,
+            None,
+        )
+        .await
+    }
+
+    /// `summarize_api` with a pre-resolved credential (legacy proofread).
+    #[allow(clippy::too_many_arguments)]
+    async fn summarize_api_with_key(
+        &self,
+        id: String,
+        endpoint: String,
+        model: String,
+        prompt: String,
+        temperature: Option<f64>,
+        max_tokens: Option<u32>,
+        timeout_secs: Option<u64>,
+        api_key: Option<String>,
+    ) -> Result<String, ServiceError> {
         if !self.runtime.is_external_network_allowed(Some(&endpoint)) {
             return Err(ServiceError::new(
                 "privacy_blocked",
@@ -2442,7 +2468,7 @@ impl VoxstenService {
             .join("\n");
         let (_, rx) = self.begin_summary(&id)?;
         let result = tokio::select! {
-            res = summarization::summarize_http_configured_async(
+            res = summarization::summarize_http_configured_with_key_async(
                 &text,
                 &endpoint,
                 &model,
@@ -2451,6 +2477,7 @@ impl VoxstenService {
                 temperature.unwrap_or(0.2),
                 max_tokens.unwrap_or(1200),
                 timeout_secs.unwrap_or(300),
+                api_key.as_deref(),
             ) => res,
             _ = rx => Err("Суммаризация остановлена".into()),
         };
@@ -2560,7 +2587,13 @@ impl VoxstenService {
                 .await?
             }
             "api" => {
-                self.summarize_api(
+                // The old screen sends only endpoint+model; resolve the
+                // credential from the profile matching both.
+                let key = {
+                    let store = self.lock_store()?;
+                    Some(summary_profiles::legacy_endpoint_model_key(&store, &endpoint, &model))
+                };
+                self.summarize_api_with_key(
                     id.clone(),
                     endpoint,
                     model,
@@ -2568,6 +2601,7 @@ impl VoxstenService {
                     temperature,
                     max_tokens,
                     timeout_secs,
+                    key,
                 )
                 .await?
             }
@@ -2588,40 +2622,117 @@ impl VoxstenService {
     }
 
     pub fn load_summary_settings(&self) -> Result<Option<Value>, ServiceError> {
-        self.lock_store()?
-            .summary_settings()
-            .map_err(|_| ServiceError::internal("Settings unavailable"))?
-            .map(|value| {
-                serde_json::from_str(&value)
-                    .map_err(|_| ServiceError::internal("Settings invalid"))
-            })
-            .transpose()
+        let store = self.lock_store()?;
+        let settings = summary_profiles::load_settings(&store).map_err(ServiceError::internal)?;
+        Ok(Some(settings.to_client_json()))
     }
 
-    pub fn save_summary_settings(&self, settings: Value) -> Result<(), ServiceError> {
-        let allowed = [
-            "source",
-            "endpoint",
-            "model",
-            "ollama",
-            "gguf",
-            "temperature",
-            "max_tokens",
-            "timeout_secs",
-            "prompt_preset",
-            "auto_summarize",
-        ];
-        let object = settings
-            .as_object()
-            .ok_or_else(|| ServiceError::invalid_args("Settings invalid"))?;
-        if object.keys().any(|key| !allowed.contains(&key.as_str()))
-            || settings.to_string().len() > 16384
+    pub fn save_summary_settings(
+        &self,
+        settings: Value,
+    ) -> Result<summary_profiles::SummarySettings, ServiceError> {
+        let store = self.lock_store()?;
+        summary_profiles::save_settings(&store, settings).map_err(ServiceError::invalid_args)
+    }
+
+    pub fn summary_prompt_presets(&self) -> Vec<summary_profiles::PromptPreset> {
+        summary_profiles::builtin_presets()
+    }
+
+    pub fn set_summary_profile_key(&self, profile_id: &str, key: &str) -> Result<(), ServiceError> {
+        summary_profiles::set_profile_key(profile_id, key).map_err(ServiceError::invalid_args)
+    }
+
+    pub fn list_summary_profile_models(&self, profile_id: &str) -> Result<Vec<String>, ServiceError> {
+        let profile = {
+            let store = self.lock_store()?;
+            let settings =
+                summary_profiles::load_settings(&store).map_err(ServiceError::internal)?;
+            settings
+                .profiles
+                .iter()
+                .find(|profile| profile.id == profile_id)
+                .cloned()
+                .ok_or_else(|| ServiceError::invalid_args("Профиль суммаризации не найден"))?
+        };
+        // Every profile that talks to a remote host needs the external network
+        // permission — including a remote Ollama endpoint.
+        if summary_profiles::profile_is_remote(&profile)
+            && !self.runtime.is_external_network_allowed(Some(&profile.endpoint))
         {
-            return Err(ServiceError::invalid_args("Settings invalid"));
+            return Err(ServiceError::new(
+                "privacy_blocked",
+                "Профиль «Приватный»: внешний запрос заблокирован",
+            ));
         }
-        self.lock_store()?
-            .save_summary_settings(&settings.to_string())
-            .map_err(|_| ServiceError::internal("Could not save settings"))
+        summary_profiles::list_profile_models(&profile).map_err(ServiceError::internal)
+    }
+
+    /// Run the summarization pipeline for one recording. The summary is never
+    /// written here, so a cancelled or failed run keeps the previous one.
+    pub async fn summarize_recording(
+        &self,
+        id: String,
+        profile_id: Option<String>,
+        prompt: Option<String>,
+        stream: Option<bool>,
+        model: Option<String>,
+    ) -> Result<String, ServiceError> {
+        let (settings, profile) = {
+            let store = self.lock_store()?;
+            let settings =
+                summary_profiles::load_settings(&store).map_err(ServiceError::internal)?;
+            let profile = settings
+                .profile(profile_id.as_deref())
+                .cloned()
+                .ok_or_else(|| ServiceError::invalid_args("Профиль суммаризации не найден"))?;
+            (settings, profile)
+        };
+        let transcript = self
+            .lock_store()?
+            .segments(&id)
+            .map_err(|_| ServiceError::internal("Расшифровка недоступна"))?
+            .into_iter()
+            .map(|segment| segment.text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        if transcript.trim().is_empty() {
+            return Err(ServiceError::invalid_args("Нет текста для суммаризации"));
+        }
+        // Every profile that talks to a remote host needs the external network
+        // permission — including a remote Ollama endpoint.
+        if summary_profiles::profile_is_remote(&profile)
+            && !self.runtime.is_external_network_allowed(Some(&profile.endpoint))
+        {
+            return Err(ServiceError::new(
+                "privacy_blocked",
+                "Профиль «Приватный»: отправка расшифровки во внешний API заблокирована",
+            ));
+        }
+        if profile.kind == "gguf" {
+            self.runtime.unload_asr_resources();
+        }
+        let resolved_prompt = summary_profiles::resolve_prompt(&settings, prompt.as_deref());
+        let request = summary_profiles::PipelineRequest::new(
+            &profile,
+            &id,
+            &transcript,
+            &resolved_prompt,
+            model.as_deref(),
+            stream.unwrap_or(false),
+            Some(self.profile.data_dir.clone()),
+        );
+        let (cancel, rx) = self.begin_summary(&id)?;
+        let sink = self.sink.clone();
+        let emit: summary_profiles::EventFn = Arc::new(move |payload| {
+            sink.emit(summary_profiles::SUMMARY_EVENT, payload);
+        });
+        // The pipeline owns the cancellation: on cancel it raises the flag and
+        // joins the local worker before returning, so the summary slot is only
+        // released once nothing is running anymore.
+        let result = summary_profiles::run_pipeline(&request, cancel, emit, rx).await;
+        self.end_summary();
+        result.map_err(ServiceError::internal)
     }
 
     // ---- Google Drive & Legacy Upstream Import ----
@@ -3177,6 +3288,18 @@ impl VoxstenService {
                     .await?;
                 Ok(Value::String(out))
             }
+            "summarize_recording" => {
+                let id = req_str(&params, "id")?;
+                let profile_id = opt_str(&params, "profileId")
+                    .or_else(|| opt_str(&params, "profile_id"));
+                let prompt = opt_str(&params, "prompt");
+                let stream = params.get("stream").and_then(|v| v.as_bool());
+                let model = opt_str(&params, "model");
+                let out = self
+                    .summarize_recording(id, profile_id, prompt, stream, model)
+                    .await?;
+                Ok(Value::String(out))
+            }
             "proofread_transcription" => {
                 let id = req_str(&params, "id")?;
                 let source = req_str(&params, "source")?;
@@ -3504,6 +3627,19 @@ impl VoxstenService {
                 self.set_summary_api_key(&key, &endpoint)?;
                 Ok(Value::Null)
             }
+            "summary_prompt_presets" => to_val(self.summary_prompt_presets()),
+            "set_summary_profile_key" => {
+                let profile_id = req_str(&params, "profileId")
+                    .or_else(|_| req_str(&params, "profile_id"))?;
+                let key = req_str_or_empty(&params, "key").unwrap_or_default();
+                self.set_summary_profile_key(&profile_id, &key)?;
+                Ok(Value::Null)
+            }
+            "list_summary_profile_models" => {
+                let profile_id = req_str(&params, "profileId")
+                    .or_else(|_| req_str(&params, "profile_id"))?;
+                to_val(self.list_summary_profile_models(&profile_id)?)
+            }
             "install_summary_runtime" => {
                 self.install_summary_runtime()?;
                 Ok(Value::Null)
@@ -3536,8 +3672,7 @@ impl VoxstenService {
                     .get("settings")
                     .cloned()
                     .ok_or_else(|| ServiceError::invalid_args("missing settings"))?;
-                self.save_summary_settings(settings)?;
-                Ok(Value::Null)
+                to_val(self.save_summary_settings(settings)?)
             }
 
             // Google Drive & Legacy Upstream Import

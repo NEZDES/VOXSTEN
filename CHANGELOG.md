@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.3.6 · SYNTHESIS · 2026-12-08
+
+Саммаризация становится полноценной рабочей областью: именованные профили, раздельные бюджеты контекста и генерации, библиотека промптов и честный журнал операции.
+
+- **Профили провайдеров.** Несколько сохранённых подключений с собственным именем, адресом, моделью, температурой, лимитом генерации, контекстом, таймаутом, уровнем рассуждения и стратегией фрагментов. API, Ollama и локальный GGUF; готовые пресеты OpenRouter, NVIDIA NIM, Ollama, LM Studio и свой адрес. Активный профиль применяется к новым запускам. Ключи хранятся в системном хранилище, а не в настройках; дубликат профиля ключ не копирует.
+- **Контекст и генерация раздельно.** Окно модели задаётся в токенах контекста, ответ — отдельным лимитом генерации (по умолчанию 8192). «Авто» оставляет один запрос, если расшифровка помещается; «Одним запросом» всегда отправляет её целиком; «По фрагментам» делит текст по абзацам и предложениям и иерархически сводит результат в единый документ.
+- **Библиотека промптов.** Шесть встроенных промптов только для чтения — краткая выжимка, подробный разбор, протокол встречи, техническая дискуссия, только задачи и корректура. Свои именованные промпты можно создавать, дублировать, переименовывать и удалять; название задаётся на русском и английском.
+- **Поток и журнал.** Предпросмотр ответа по мере генерации, отмена запуска, этапы обработки, реальные метрики токенов и времени. Рассуждение модели показывается только если провайдер его вернул, только для текущей операции; оно не сохраняется и не попадает в копируемую диагностику, но может содержать фрагменты исходного текста. Ключи в журнал не попадают.
+- **Надёжность.** Неудачный или отменённый запуск не перезаписывает сохранённое саммари. Невозможный бюджет контекста возвращает понятную ошибку, а не молча урезает лимит пользователя. Прежние плоские настройки саммаризации переносятся в первый профиль; сохранённые ключи остаются доступны.
+- **Сохранено:** локальный GGUF и Ollama, запись и импорт, локальный ASR, библиотека, редактор, диаризация, сравнение моделей, заметки, телеметрия исполнения и Google Drive Backup.
+
+Ограничения: сборки не подписаны; пресеты подключений — отправная точка, а не сертификация стороннего сервиса, а доступность и каталог моделей зависят от аккаунта; внешний профиль получает текст расшифровки и промпт; локальному GGUF нужны runtime и модель; саммари требует проверки фактов. Публичные бинарники — Windows x64. Проверки: frontend-набор, Rust-тесты и нативный smoke на упакованной сборке.
+
+### English
+
+0.3.6 SYNTHESIS turns summarization into a full workspace: named profiles, separate context and generation budgets, a prompt library and a truthful operation log.
+
+- **Provider profiles.** Multiple saved connections, each with its own name, endpoint, model, temperature, generation limit, context window, timeout, reasoning level and chunk strategy. API, Ollama and local GGUF; built-in presets for OpenRouter, NVIDIA NIM, Ollama, LM Studio and a custom endpoint. The active profile is used for new runs. Keys live in the system credential store, not settings; duplicating a profile does not copy its key.
+- **Separate context and generation.** The model window is set in context tokens; the answer has its own generation limit (8192 by default). Auto keeps a single request when the transcript fits; Single always sends it whole; Chunked splits by paragraphs and sentences, then reduces hierarchically into one coherent document.
+- **Prompt library.** Six read-only built-ins — brief, detailed, meeting notes, technical discussion, actions only and proofread. Create, duplicate, rename and delete your own named prompts, with separate Russian and English names.
+- **Streaming and log.** A live preview while the answer is generated, cancellation, processing stages and real token/time metrics. Model reasoning appears only when the provider returns it, only for the current operation; it is not persisted or included in copied diagnostics, but it may quote source text. Keys never enter the log.
+- **Reliability.** A failed or cancelled run does not overwrite the saved summary. An impossible context budget returns a clear error instead of silently lowering the user's limit. Existing flat summarization settings migrate into the first profile; saved keys remain available.
+- **Preserved:** local GGUF and Ollama, capture and import, local ASR, library, editor, diarization, model comparison, notes, runtime telemetry and Google Drive Backup.
+
+Limits: builds are unsigned; connection presets are starting points, not third-party certification, and availability and model catalog depend on the account; a remote profile receives the transcript and prompt; local GGUF needs its runtime and model; review summary facts. Public binaries target Windows x64. Verification: frontend suite, Rust tests and a native smoke run on the packaged build.
+
 ## 0.3.5 · FIELD · 2026-12-04
 
 Экранная сборка: Industrial Editorial, живые ресурсы и фактическое исполнение ASR.

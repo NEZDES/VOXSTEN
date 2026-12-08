@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import Dropdown from '#lib/Dropdown.svelte';
+	import SummaryProfilesPanel from './SummaryProfilesPanel.svelte';
 	import Icon from './Icon.svelte';
 	import ErrorNotice from './ErrorNotice.svelte';
 	import { modelDescription, modelTitle } from './catalog-copy.js';
@@ -557,33 +558,7 @@
 
 			<!-- ================= SUMMARIZATION ================= -->
 			{#if tab === 'summary'}
-				<section class="panel" aria-label={L(s.sectionSummary)}>
-					<header class="panel-head"><h3>{L(s.sectionSummary)}</h3><span class="panel-meta">{T('Локально или через API', 'Local or API')}</span></header>
-					<div class="panel-body">
-						<div class="field"><span class="field-label">{T('Источник', 'Provider')}</span><Dropdown variant="select" label={T('Источник суммаризации', 'Summary source')} value={p.summarySource} items={[{value:'ollama',label:T('Ollama · локально', 'Ollama · local')},{value:'gguf',label:T('GGUF · локально', 'GGUF · local')},{value:'api',label:T('OpenAI-совместимый API', 'OpenAI-compatible API')}]} onchange={p.chooseSummarySource} /></div>
-						{#if p.summarySource === 'ollama'}
-							<div class="field"><span class="field-label">{T('Модель Ollama', 'Ollama model')}</span><div class="inline-row"><input type="search" bind:value={summaryModelSearch} placeholder={T('Поиск модели', 'Search models')} /><Dropdown variant="select" label={T('Модель Ollama', 'Ollama model')} value={ollamaModel} items={filteredOllama.map((m) => ({value:m,label:m}))} onchange={(v: string) => ollamaModel = v} /><button type="button" class="btn" onclick={p.refreshOllamaModels}>{T('Обновить', 'Refresh')}</button></div></div>
-						{:else if p.summarySource === 'gguf'}
-							<div class="field"><span class="field-label">{T('Файл модели', 'Model file')}</span><div class="inline-row"><input aria-label={T('Файл модели', 'Model file')} readonly value={p.ggufPath} placeholder=".gguf" /><button type="button" class="btn" onclick={p.pickGguf}>{T('Выбрать', 'Choose')}</button></div></div>
-							<div class="field"><span class="field-label">{T('Локальный движок llama.cpp', 'Local llama.cpp engine')}</span><button type="button" class="btn" disabled={p.runtimeInstalling} onclick={p.installGgufRuntime}>{T('Установить runtime', 'Install runtime')}</button></div>
-							<p class="note">{T('Runtime запускает выбранную GGUF-модель локально; не нужен для Ollama.', 'The runtime runs the chosen GGUF model locally; not needed for Ollama.')}</p>
-							{#if p.managedGgufPath}<div class="action-bar"><span class="readout-line">{T('Qwen3-4B установлена', 'Qwen3-4B installed')}</span><button type="button" class="btn" onclick={p.chooseManagedGguf}>{T('Выбрать', 'Use')}</button></div>{:else}<button type="button" class="btn" disabled={p.runtimeInstalling} onclick={p.downloadGgufModel}>{T('Скачать Qwen3-4B · 2,5 ГБ', 'Download Qwen3-4B · 2.5 GB')}</button>{/if}
-							{#if p.modelProgress}<div class="progress-row" role="status"><progress max={Math.max(1, p.modelProgress.total)} value={p.modelProgress.downloaded}></progress><span class="mono">{percent(p.modelProgress.downloaded, p.modelProgress.total)}%</span></div>{/if}
-						{:else if p.summarySource === 'api'}
-							<label class="field"><span class="field-label">{T('Адрес API', 'API URL')}</span><input id="set-sum-url" bind:value={summaryEndpoint} /></label>
-							<label class="field"><span class="field-label">{T('Ключ API', 'API key')}</span><input id="set-sum-key" type="password" autocomplete="off" bind:value={summaryApiKey} placeholder={T('Сохранённый ключ используется, если поле пустое', 'Leave blank to use saved key')} /></label>
-							<button type="button" class="btn" disabled={p.summaryApiChecking} onclick={p.checkSummaryApi}>{T('Проверить подключение и получить модели', 'Check connection and load models')}</button>
-							<div class="field"><span class="field-label">{T('Модель', 'Model')}</span><div class="inline-row"><input type="search" bind:value={summaryModelSearch} placeholder={T('Поиск модели', 'Search models')} /><Dropdown variant="select" label={T('Модель API', 'API model')} value={summaryModel} items={[{value:'',label:T('Выберите модель', 'Choose a model')}, ...filteredApi.map((m) => ({value:m,label:m}))]} onchange={(v: string) => summaryModel = v} /></div></div>
-							<p class="note">{T('Текст будет отправлен на указанный сервер. Ключ сохраняется в системном хранилище.', 'The transcript is sent to the selected server. The key is stored in the system credential store.')}</p>
-						{/if}
-						<div class="field-grid three">
-							<label class="field"><span class="field-label">{T('Температура', 'Temperature')}</span><input type="number" step="0.1" min="0" max="2" bind:value={summaryTemp} /></label>
-							<label class="field"><span class="field-label">{T('Максимум токенов', 'Max tokens')}</span><input type="number" step="100" min="128" max="16384" bind:value={summaryMaxTokens} /></label>
-							<label class="field"><span class="field-label">{T('Таймаут (с)', 'Timeout (s)')}</span><input type="number" step="10" min="15" max="900" bind:value={summaryTimeoutSecs} /></label>
-						</div>
-						<label class="check"><input type="checkbox" bind:checked={wsSettings.auto_summarize} /> <span>{T('Автоматически создавать саммари после окончания распознавания', 'Auto-summarize after completion')}</span></label>
-					</div>
-				</section>
+				<SummaryProfilesPanel {locale} bind:autoSummarize={wsSettings.auto_summarize} />
 			{/if}
 
 			<!-- ================= DATA & ABOUT ================= -->

@@ -28,6 +28,7 @@ pub mod summarization;
 pub mod gguf_runtime;
 pub mod legacy_import;
 pub mod secret_store;
+pub mod summary_profiles;
 pub mod webview_prefs;
 #[cfg(windows)]
 pub mod win_shell;
@@ -272,13 +273,32 @@ async fn summarize_api(
     app: tauri::AppHandle,
     state:tauri::State<'_,Arc<Mutex<Store>>>,
 )->Result<String,String>{
+    summarize_api_with_key(id, endpoint, model, prompt, temperature, max_tokens, timeout_secs, None, app, state).await
+}
+
+/// Internal `summarize_api` with an optional pre-resolved credential. The
+/// legacy `proofread_transcription` uses it so the key comes from the profile
+/// that matches its endpoint+model, never from another profile.
+#[allow(clippy::too_many_arguments)]
+async fn summarize_api_with_key(
+    id:String,
+    endpoint:String,
+    model:String,
+    prompt:String,
+    temperature: Option<f64>,
+    max_tokens: Option<u32>,
+    timeout_secs: Option<u64>,
+    api_key: Option<String>,
+    app: tauri::AppHandle,
+    state:tauri::State<'_,Arc<Mutex<Store>>>,
+)->Result<String,String>{
     if !is_external_network_allowed(&app, Some(&endpoint)) {
         return Err("Профиль «Приватный»: отправка расшифровки во внешний API заблокирована".into());
     }
     let text=lock_store(&state)?.segments(&id).map_err(|_|"Расшифровка недоступна")?.into_iter().map(|s|s.text).collect::<Vec<_>>().join("\n");
     let (_,rx)=begin_summary(&id)?;
     let result=tokio::select! {
-        result=summarization::summarize_http_configured_async(
+        result=summarization::summarize_http_configured_with_key_async(
             &text,
             &endpoint,
             &model,
@@ -287,6 +307,7 @@ async fn summarize_api(
             temperature.unwrap_or(0.2),
             max_tokens.unwrap_or(1200),
             timeout_secs.unwrap_or(300),
+            api_key.as_deref(),
         )=>result,
         _=rx=>Err("Суммаризация остановлена".into())
     };
@@ -438,7 +459,13 @@ async fn proofread_transcription(
             .await?
         }
         "api" => {
-            summarize_api(
+            // The old screen sends only endpoint+model; resolve the credential
+            // from the profile that matches both (never another profile's key).
+            let key = {
+                let store = lock_store(&state)?;
+                Some(summary_profiles::legacy_endpoint_model_key(&store, &endpoint, &model))
+            };
+            summarize_api_with_key(
                 id.clone(),
                 endpoint,
                 model,
@@ -446,6 +473,7 @@ async fn proofread_transcription(
                 temperature,
                 max_tokens,
                 timeout_secs,
+                key,
                 app,
                 state.clone(),
             )
@@ -463,6 +491,111 @@ async fn proofread_transcription(
 #[tauri::command]
 async fn list_summary_models()->Result<Vec<String>,String>{
     tauri::async_runtime::spawn_blocking(summarization::local_ollama_models).await.map_err(|_|"Ошибка списка моделей")?
+}
+
+// ---- Summary provider profiles (settings v2) ----
+
+#[tauri::command]
+fn summary_prompt_presets() -> Vec<summary_profiles::PromptPreset> {
+    summary_profiles::builtin_presets()
+}
+
+#[tauri::command]
+fn set_summary_profile_key(profile_id: String, key: String) -> Result<(), String> {
+    summary_profiles::set_profile_key(&profile_id, &key)
+}
+
+#[tauri::command]
+async fn list_summary_profile_models(
+    profile_id: String,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<Mutex<Store>>>,
+) -> Result<Vec<String>, String> {
+    let profile = {
+        let store = lock_store(&state)?;
+        let settings = summary_profiles::load_settings(&store)?;
+        settings
+            .profiles
+            .iter()
+            .find(|profile| profile.id == profile_id)
+            .cloned()
+            .ok_or("Профиль суммаризации не найден")?
+    };
+    // Every profile that talks to a remote host needs the external network
+    // permission — including a remote Ollama endpoint.
+    if summary_profiles::profile_is_remote(&profile)
+        && !is_external_network_allowed(&app, Some(&profile.endpoint))
+    {
+        return Err("Профиль «Приватный»: внешний запрос заблокирован".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || summary_profiles::list_profile_models(&profile))
+        .await
+        .map_err(|_| "Ошибка списка моделей".to_owned())?
+}
+
+/// Run the summarization pipeline for one recording and return the final text.
+/// The summary is never written here: a cancelled or failed run must not
+/// overwrite the previous one.
+#[tauri::command]
+async fn summarize_recording(
+    id: String,
+    profile_id: Option<String>,
+    prompt: Option<String>,
+    stream: Option<bool>,
+    model: Option<String>,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<Mutex<Store>>>,
+) -> Result<String, String> {
+    let (settings, profile) = {
+        let store = lock_store(&state)?;
+        let settings = summary_profiles::load_settings(&store)?;
+        let profile = settings
+            .profile(profile_id.as_deref())
+            .cloned()
+            .ok_or("Профиль суммаризации не найден")?;
+        (settings, profile)
+    };
+    let transcript = lock_store(&state)?
+        .segments(&id)
+        .map_err(|_| "Расшифровка недоступна")?
+        .into_iter()
+        .map(|segment| segment.text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if transcript.trim().is_empty() {
+        return Err("Нет текста для суммаризации".into());
+    }
+    // Every profile that talks to a remote host needs the external network
+    // permission — including a remote Ollama endpoint.
+    if summary_profiles::profile_is_remote(&profile)
+        && !is_external_network_allowed(&app, Some(&profile.endpoint))
+    {
+        return Err("Профиль «Приватный»: отправка расшифровки во внешний API заблокирована".into());
+    }
+    if profile.kind == "gguf" {
+        unload_asr_resources(&app);
+    }
+    let resolved_prompt = summary_profiles::resolve_prompt(&settings, prompt.as_deref());
+    let request = summary_profiles::PipelineRequest::new(
+        &profile,
+        &id,
+        &transcript,
+        &resolved_prompt,
+        model.as_deref(),
+        stream.unwrap_or(false),
+        app.path().app_data_dir().ok(),
+    );
+    let (cancel, rx) = begin_summary(&id)?;
+    let emitter = app.clone();
+    let emit: summary_profiles::EventFn = Arc::new(move |payload| {
+        let _ = emitter.emit(summary_profiles::SUMMARY_EVENT, payload);
+    });
+    // The pipeline owns the cancellation: on cancel it raises the flag and
+    // joins the local worker before returning, so the summary slot is only
+    // released once nothing is running anymore.
+    let result = summary_profiles::run_pipeline(&request, cancel, emit, rx).await;
+    end_summary();
+    result
 }
 
 #[tauri::command]
@@ -663,7 +796,7 @@ fn is_external_network_allowed(app: &tauri::AppHandle, target_url: Option<&str>)
         return true;
     }
     match target_url {
-        Some(url) => external_asr::is_loopback_url(url).unwrap_or(false),
+        Some(url) => summary_profiles::endpoint_is_loopback(url),
         None => false,
     }
 }
@@ -2699,26 +2832,15 @@ fn model_directory(models:tauri::State<'_,ModelManager>)->String{models.director
 
 #[tauri::command]
 fn load_summary_settings(state:tauri::State<'_,Arc<Mutex<Store>>>)->Result<Option<serde_json::Value>,String>{
-    lock_store(&state)?.summary_settings().map_err(|_|"Settings unavailable")?.map(|value|serde_json::from_str(&value).map_err(|_|"Settings invalid".to_owned())).transpose()
+    let store = lock_store(&state)?;
+    let settings = summary_profiles::load_settings(&store)?;
+    Ok(Some(settings.to_client_json()))
 }
 
 #[tauri::command]
-fn save_summary_settings(settings:serde_json::Value,state:tauri::State<'_,Arc<Mutex<Store>>>)->Result<(),String>{
-    let allowed=[
-        "source",
-        "endpoint",
-        "model",
-        "ollama",
-        "gguf",
-        "temperature",
-        "max_tokens",
-        "timeout_secs",
-        "prompt_preset",
-        "auto_summarize",
-    ];
-    let object=settings.as_object().ok_or("Settings invalid")?;
-    if object.keys().any(|key|!allowed.contains(&key.as_str()))||settings.to_string().len()>16384{return Err("Settings invalid".into());}
-    lock_store(&state)?.save_summary_settings(&settings.to_string()).map_err(|_|"Could not save settings".into())
+fn save_summary_settings(settings:serde_json::Value,state:tauri::State<'_,Arc<Mutex<Store>>>)->Result<summary_profiles::SummarySettings,String>{
+    let store = lock_store(&state)?;
+    summary_profiles::save_settings(&store, settings)
 }
 
 #[derive(serde::Serialize)]
@@ -3739,6 +3861,10 @@ pub fn run() {
             summarize_api,
             list_summary_api_models,
             set_summary_api_key,
+            summary_prompt_presets,
+            set_summary_profile_key,
+            list_summary_profile_models,
+            summarize_recording,
             load_summary,
             save_summary,
             load_comments,

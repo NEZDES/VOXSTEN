@@ -1,6 +1,6 @@
 [package]
 name = "gigaam-desktop"
-version = "0.3.5"
+version = "0.3.6"
 description = "VOXSTEN by NZDS/SOFTWARE: local-first speech transcription"
 authors = []
 license = "MIT"
